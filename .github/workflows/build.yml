@@ -3,6 +3,9 @@ name: Build AL-YAHYAWI SIMAX1800T
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/ap-ssid-length
 
 permissions:
   contents: read
@@ -207,8 +210,26 @@ jobs:
                   "ERROR: Original Quick Setup text not found"
               )
 
-          p.write_text(s.replace(old, new), encoding="utf-8")
-          print("Quick Setup text patched.")
+          # Validate AP SSID byte length before any settings are applied.
+          needle = "getField:function(id){let el=document.getElementById(id);return el?el.value.trim():'';},getChecked:function(id){"
+          replacement = (
+              "getField:function(id){let el=document.getElementById(id);return el?el.value.trim():'';},"
+              "utf8ByteLength:function(value){try{return encodeURIComponent(value).replace(/%[0-9A-F]{2}/g,'x').length;}catch(e){throw new Error(_('اسم شبكة Wi-Fi يحتوي على أحرف غير صالحة.'));}},"
+              "validateApSsid:function(ssid){let suffixes=['-2G','-5G'];for(let i=0;i<suffixes.length;i++){let finalSsid=ssid+suffixes[i];let byteLength=this.utf8ByteLength(finalSsid);if(byteLength>32)throw new Error(_('اسم شبكة Wi-Fi طويل جداً. الحد الأقصى 32 بايتاً بعد إضافة لاحقة النطاق ')+suffixes[i]+_('، والطول الحالي ')+byteLength+_(' بايتاً. اختصر الاسم ثم حاول مجدداً.'));}},"
+              "getChecked:function(id){"
+          )
+          if s.count(needle) != 1:
+              raise SystemExit("ERROR: Could not safely locate Quick Setup validation insertion point")
+          s = s.replace(needle, replacement, 1)
+
+          ssid_check = "if(!ssid)\nthrow new Error(_('اسم شبكة الواي فاي SSID إجباري'));let vlanEnable="
+          ssid_replacement = "if(!ssid)\nthrow new Error(_('اسم شبكة الواي فاي SSID إجباري'));if(mode==='ap')this.validateApSsid(ssid);let vlanEnable="
+          if s.count(ssid_check) != 1:
+              raise SystemExit("ERROR: Could not safely locate Access Point SSID validation point")
+          s = s.replace(ssid_check, ssid_replacement, 1)
+
+          p.write_text(s, encoding="utf-8")
+          print("Quick Setup description and AP SSID byte validation patched.")
           PY
 
           # Rebuild SquashFS
