@@ -245,7 +245,7 @@ def main():
  (out/"kernel-config-comparison.json").write_text(json.dumps(config_compare,indent=2,sort_keys=True))
  radio_m=(out/"modified"/"radio-source-search.txt").read_text(errors="replace").splitlines()
  radio_o=(out/"official"/"radio-source-search.txt").read_text(errors="replace").splitlines()
- (out/"radio-source-search-diff.txt").write_text("".join(difflib.unified_diff(radio_o,radio_m,fromfile="official radio-related text",tofile="modified radio-related text")))
+ (out/"radio-source-search-diff.txt").write_text("\n".join(difflib.unified_diff(radio_o,radio_m,fromfile="official radio-related text",tofile="modified radio-related text"))+"\n")
  regdb_compare={"modified_available":bool(x["regulatory_db"] and x["regulatory_db"].get("available")),"official_available":bool(y["regulatory_db"] and y["regulatory_db"].get("available"))}
  regdb_rows=["Country\\tStatus\\tStartMHz\\tEndMHz\\tMaxBandwidthMHz\\tModifiedEIRPdBm\\tOfficialEIRPdBm\\tModifiedGainDbi\\tOfficialGainDbi\\tFlags"]
  if regdb_compare["modified_available"] and regdb_compare["official_available"]:
