@@ -115,6 +115,6 @@ def main():
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
  report += ["","Driver module metadata is in modified/kernel-module-metadata.json and official/kernel-module-metadata.json. First-boot wireless UCI commands are in wireless-default-settings.txt."]
- (out/"REPORT.md").write_text("\n".join(report)+"\n")"\n".join(report)+"\n")
+ (out/"REPORT.md").write_text("\n".join(report)+"\n")
  shutil.rmtree(base,ignore_errors=True); print((out/"REPORT.md").read_text())
 if __name__=="__main__": main()
