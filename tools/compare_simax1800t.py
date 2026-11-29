@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, hashlib, json, os, re, shutil, subprocess, tarfile
+import argparse, gzip, hashlib, json, os, re, shutil, subprocess, tarfile
 from pathlib import Path
 WIFI=re.compile(r"(mt76|mediatek|mt7915|wireless|wifi|wlan|regulatory|cfg80211|mac80211|firmware)",re.I)
 CAL=re.compile(r"(eeprom|calib|factory|nvram|art|boarddata)",re.I)
@@ -45,6 +45,16 @@ def elf_inventory(root,out):
   evidence["symbols"]=symbols
   rows[rel]=evidence
  return rows
+def extract_kernel_config(kernel):
+ data=Path(kernel).read_bytes()
+ start=data.find(b"IKCFG_ST")
+ if start<0: return None
+ end=data.find(b"IKCFG_ED",start+8)
+ if end<0: return None
+ try:
+  return gzip.decompress(data[start+8:end]).decode("utf-8",errors="replace")
+ except Exception:
+  return None
 def scan(label,image,base,out):
  arc=base/label/"archive"; root=base/label/"rootfs"; extract(image,arc)
  r=find(arc,"root"); k=find(arc,"kernel")
@@ -62,6 +72,17 @@ def scan(label,image,base,out):
    manifest[q]={"size":p.stat().st_size,"sha256":digest(p)}
  d=out/label; d.mkdir(exist_ok=True)
  (d/"rootfs-file-hashes.json").write_text(json.dumps(manifest,indent=2,sort_keys=True))
+ kernel_config=extract_kernel_config(k) if k else None
+ if kernel_config is not None:
+  (d/"kernel-config.txt").write_text(kernel_config)
+  enabled=sorted(line for line in kernel_config.splitlines() if re.match(r"^CONFIG_[A-Za-z0-9_]+=[ym]$",line))
+  enabled_md5=hashlib.md5(("\n".join(enabled)+"\n").encode()).hexdigest()
+  relevant=[line for line in kernel_config.splitlines() if re.match(r"^CONFIG_[A-Za-z0-9_]+=",line) and re.search(r"WLAN|CFG80211|MAC80211|MT76|MT7915|REGULATORY|RFKILL|DEBUG_FS|DEBUG_KERNEL|THERMAL|HWMON|RELAY|CRYPTO|PREEMPT|MODVERSIONS|IKCONFIG|NETLINK",line,re.I)]
+  (d/"kernel-config-wireless-relevant.txt").write_text("\n".join(relevant)+"\n")
+  kernel_config_meta={"sha256":hashlib.sha256(kernel_config.encode()).hexdigest(),"enabled_options_md5":enabled_md5,"enabled_option_count":len(enabled),"available":True}
+ else:
+  (d/"kernel-config-status.txt").write_text("No embedded IKCONFIG_ST/IKCONFIG_ED configuration could be extracted from the kernel component.\n")
+  kernel_config_meta={"available":False}
  packages=[]
  for st in (root/"lib/apk/db/installed",root/"usr/lib/apk/db/installed",root/"usr/lib/opkg/status",root/"var/lib/opkg/status"):
   if st.exists():
@@ -111,7 +132,7 @@ def scan(label,image,base,out):
   (d/"wireless-config-status.txt").write_text("No /etc/config/wireless is embedded; inspect first-boot defaults and runtime-generated configuration.\n")
  if k:
   ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
- return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
+ return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"kernel_config":kernel_config_meta,"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
 def main():
  ap=argparse.ArgumentParser(); ap.add_argument("--custom",required=True); ap.add_argument("--official",required=True); ap.add_argument("--out",required=True); a=ap.parse_args()
  out=Path(a.out); out.mkdir(parents=True,exist_ok=True); base=out/"work"; base.mkdir(exist_ok=True)
@@ -127,6 +148,29 @@ def main():
    for field in ["header_sha256","sections_sha256","symbols_sha256","relocations_sha256","notes_sha256"]:
     elf_compare[path][field+"_identical"]=left[field]==right[field]
  (out/"kernel-module-elf-comparison.json").write_text(json.dumps(elf_compare,indent=2,sort_keys=True))
+ config_compare={"modified_available":x["kernel_config"]["available"],"official_available":y["kernel_config"]["available"]}
+ if x["kernel_config"]["available"] and y["kernel_config"]["available"]:
+  cm=(out/"modified"/"kernel-config.txt").read_text(errors="replace")
+  co=(out/"official"/"kernel-config.txt").read_text(errors="replace")
+  def config_map(value):
+   result={}
+   for line in value.splitlines():
+    m=re.match(r"^(CONFIG_[A-Za-z0-9_]+)=(.*)$",line)
+    if m: result[m.group(1)]=m.group(2)
+    else:
+     m=re.match(r"^# (CONFIG_[A-Za-z0-9_]+) is not set$",line)
+     if m: result[m.group(1)]="n"
+   return result
+  mc,oc=config_map(cm),config_map(co)
+  diffs=[]
+  for name in sorted(set(mc)|set(oc)):
+   if mc.get(name,"<absent>")!=oc.get(name,"<absent>"):
+    diffs.append((name,mc.get(name,"<absent>"),oc.get(name,"<absent>")))
+  (out/"kernel-config-differences.tsv").write_text("Option\tModified\tOfficial\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in diffs))
+  relevant=[z for z in diffs if re.search(r"WLAN|CFG80211|MAC80211|MT76|MT7915|REGULATORY|RFKILL|DEBUG_FS|DEBUG_KERNEL|THERMAL|HWMON|RELAY|CRYPTO|PREEMPT|MODVERSIONS|IKCONFIG|NETLINK",z[0],re.I)]
+  (out/"kernel-config-wireless-differences.tsv").write_text("Option\tModified\tOfficial\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in relevant))
+  config_compare.update({"different_options":len(diffs),"wireless_relevant_differences":len(relevant),"modified_enabled_options_md5":x["kernel_config"]["enabled_options_md5"],"official_enabled_options_md5":y["kernel_config"]["enabled_options_md5"]})
+ (out/"kernel-config-comparison.json").write_text(json.dumps(config_compare,indent=2,sort_keys=True))
  xm,ym=x["manifest"],y["manifest"]; kx,ky=set(xm),set(ym); changed=sorted(q for q in kx&ky if xm[q]["sha256"]!=ym[q]["sha256"]); ox,oy=sorted(kx-ky),sorted(ky-kx)
  (out/"rootfs-changed-files.tsv").write_text("Path\tModifiedSHA256\tOfficialSHA256\tModifiedBytes\tOfficialBytes\n"+"".join(f"{q}\t{xm[q]['sha256']}\t{ym[q]['sha256']}\t{xm[q]['size']}\t{ym[q]['size']}\n" for q in changed))
  (out/"rootfs-only-in-modified.txt").write_text("\n".join(ox)+"\n"); (out/"rootfs-only-in-official.txt").write_text("\n".join(oy)+"\n")
@@ -149,7 +193,7 @@ def main():
      if "wireless." in line or "txpower" in line:
       wifi_default_lines.append(f"{p.name}:{no}: {line.strip()}")
  (out/"wireless-default-settings.txt").write_text("\n".join(wifi_default_lines)+"\n")
- report += ["","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z[\"present_modified\"] and z[\"present_official\"])}",f"- Modules with identical symbol inventories: {sum(1 for z in elf_compare.values() if z.get(\"symbol_inventory_identical\") is True)}","- Full ELF headers, sections, symbols, relocations and notes are retained under each image\u2019s elf/ directory.","","## Wi-Fi-specific binary evidence"]
+ report += ["","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z[\"present_modified\"] and z[\"present_official\"])}",f"- Modules with identical symbol inventories: {sum(1 for z in elf_compare.values() if z.get(\"symbol_inventory_identical\") is True)}","- Full ELF headers, sections, symbols, relocations and notes are retained under each image\u2019s elf/ directory.","","## Wi-Fi-specific binary evidence"]
  for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
