@@ -1,0 +1,108 @@
+name: SIMAX1800T Binary Forensic Analysis
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  forensic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools binwalk file xxd zstd python3
+
+      - name: Extract and analyze original image (report only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMG="$(find . -maxdepth 1 -type f -name '*.bin' -print -quit)"
+          test -n "$IMG"
+          mkdir -p analysis/archive analysis/rootfs analysis/report
+          {
+            echo "# Binary analysis"
+            echo
+            echo "## File identification"
+            file "$IMG"
+            stat "$IMG"
+            sha256sum "$IMG"
+            echo
+            echo "## Header"
+            xxd -l 256 "$IMG"
+            echo
+            echo "## Strings (selected)"
+            strings -n 8 "$IMG" | head -n 800
+          } > analysis/report/overview.txt
+
+          tar -tf "$IMG" > analysis/report/archive-list.txt
+          tar -xf "$IMG" -C analysis/archive
+          find analysis/archive -type f -exec file {} \; > analysis/report/component-types.txt
+          find analysis/archive -type f -exec sha256sum {} \; > analysis/report/component-hashes.txt
+
+          ROOT="$(find analysis/archive -type f -name root -print -quit)"
+          KERNEL="$(find analysis/archive -type f -name kernel -print -quit)"
+          test -n "$ROOT"
+          test -n "$KERNEL"
+          unsquashfs -s "$ROOT" > analysis/report/squashfs-info.txt
+          unsquashfs -d analysis/rootfs "$ROOT" > analysis/report/squashfs-extraction.log
+
+          {
+            echo "## Package inventory"
+            if [ -f analysis/rootfs/usr/lib/opkg/status ]; then
+              awk '/^Package: /{p=$2}/^Version: /{print p " " $2}' analysis/rootfs/usr/lib/opkg/status
+            elif [ -f analysis/rootfs/usr/lib/apk/db/installed ]; then
+              cat analysis/rootfs/usr/lib/apk/db/installed
+            else
+              find analysis/rootfs -iname '*manifest*' -o -iname '*package*'
+            fi
+            echo
+            echo "## Wireless configuration"
+            for f in analysis/rootfs/etc/config/wireless analysis/rootfs/etc/wireless; do
+              if [ -e "$f" ]; then
+                find "$f" -type f -maxdepth 3 -print
+                if [ -f "$f" ]; then cat "$f"; fi
+              fi
+            done
+            echo
+            echo "## Wireless driver/module/firmware paths"
+            find analysis/rootfs -type f | grep -Ei 'mt76|mediatek|wifi|wlan|firmware|eeprom|calib|factory' || true
+            echo
+            echo "## Kernel/module inventory"
+            find analysis/rootfs -type f \( -name '*.ko' -o -name '*.bin' \) | grep -Ei 'mt76|wifi|wlan|mediatek|firmware' || true
+            echo
+            echo "## Calibration/factory file metadata only (contents not exposed)"
+            find analysis/rootfs -type f | grep -Ei 'eeprom|calib|factory|nvram' | while read f; do
+              stat "$f"
+              sha256sum "$f"
+              file "$f"
+            done || true
+            echo
+            echo "## System/kernel-related file paths"
+            find analysis/rootfs/etc analysis/rootfs/lib analysis/rootfs/usr -type f 2>/dev/null | grep -Ei 'wireless|wifi|mt76|kernel|firmware|regulatory' || true
+          } > analysis/report/rootfs-summary.txt
+
+          binwalk "$IMG" > analysis/report/binwalk.txt 2>&1 || true
+          strings "$KERNEL" | grep -Ei 'mt76|mediatek|wifi|wlan|80211|firmware|regulatory' | head -n 400 > analysis/report/kernel-wireless-strings.txt || true
+          {
+            echo "# SIMAX1800T analysis report"
+            echo
+            echo "This report is evidence-oriented; it does not modify firmware or publish raw factory/calibration blobs."
+            cat analysis/report/overview.txt
+            echo
+            cat analysis/report/squashfs-info.txt
+            echo
+            cat analysis/report/rootfs-summary.txt
+          } > analysis/report/REPORT.md
+
+      - name: Upload report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIMAX1800T-binary-analysis-report
+          path: analysis/report/
+          if-no-files-found: error
