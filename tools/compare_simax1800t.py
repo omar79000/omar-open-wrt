@@ -293,6 +293,43 @@ def main():
    for field in ["header_sha256","sections_sha256","symbols_sha256","relocations_sha256","notes_sha256"]:
     elf_compare[path][field+"_identical"]=left[field]==right[field]
  (out/"kernel-module-elf-comparison.json").write_text(json.dumps(elf_compare,indent=2,sort_keys=True))
+ # Compare selected MT7915/MT76 power-path functions by matching code anchors in stripped official modules.
+ function_targets={
+  "lib/modules/6.12.87/mt7915e.ko":["mt7915_init_txpower","mt7915_eeprom_get_target_power","mt7915_eeprom_get_power_delta","mt7915_mcu_set_txpower_sku","mt7915_mcu_set_txpower_frame","mt7915_update_channel"],
+  "lib/modules/6.12.87/mt76.ko":["mt76_get_rate_power_limits","mt76_find_power_limits_node","mt76_get_power_bound","mt76_get_txpower","mt76_init_sar_power","mt76_update_channel"]
+ }
+ function_compare={}
+ for module,names in function_targets.items():
+  left=x["elf"].get(module); right=y["elf"].get(module)
+  if not left or not right: continue
+  key=module.replace("/","__")+".text.bin"
+  lm=(out/"modified"/"text-sections"/key).read_bytes()
+  ro=(out/"official"/"text-sections"/key).read_bytes()
+  for name in names:
+   sym=next((z for z in left["symbols"] if z["name"]==name and z["type"]=="FUNC" and z["section"]=="1"),None)
+   if not sym: continue
+   start=sym["value"]; size=sym["size"]; body=lm[start:start+size]
+   found=ro.find(body[:32]) if len(body)>=32 else -1
+   anchor_len=32
+   if found<0:
+    anchor_len=16; found=ro.find(body[:16])
+   if found<0:
+    anchor_len=8; found=ro.find(body[:8])
+   if found<0:
+    function_compare[module+":"+name]={"available":False,"reason":"no unique code anchor found","modified_offset":start,"bytes":size}
+    continue
+   candidates=[]; pos=found
+   while pos>=0:
+    candidates.append(pos); pos=ro.find(body[:anchor_len],pos+1)
+   if len(candidates)>1:
+    found=min(candidates,key=lambda q:abs(q-start))
+   other=ro[found:found+size]
+   a_words=[body[i:i+4] for i in range(0,len(body),4)]
+   b_words=[other[i:i+4] for i in range(0,len(other),4)]
+   sm=difflib.SequenceMatcher(None,a_words,b_words,autojunk=False)
+   matched=sum(n for _,_,n in sm.get_matching_blocks())
+   function_compare[module+":"+name]={"available":True,"modified_offset":start,"official_offset":found,"offset_delta":found-start,"bytes":size,"anchor_bytes":anchor_len,"anchor_matches":len(candidates),"identical":body==other,"matching_instruction_words":matched,"total_instruction_words":len(a_words),"similarity":round(sm.ratio(),6)}
+ (out/"radio-power-function-comparison.json").write_text(json.dumps(function_compare,indent=2,sort_keys=True))
  config_compare={"modified_available":x["kernel_config"]["available"],"official_available":y["kernel_config"]["available"]}
  if x["kernel_config"]["available"] and y["kernel_config"]["available"]:
   cm=(out/"modified"/"kernel-config.txt").read_text(errors="replace")
@@ -384,7 +421,7 @@ def main():
    ent=data["elf"].get(rel,{})
    build_prov[label][rel]={"comment_sha256":ent.get("comment_sha256"),"text":ent.get("section_data",{}).get(".text")}
  (out/"radio-build-provenance.json").write_text(json.dumps(build_prov,indent=2,sort_keys=True))
- report += ["","## Radio build provenance",f"- Kernel package version: modified={build_prov['modified']['kernel_package_version']}; official={build_prov['official']['kernel_package_version']}","- Wi-Fi module compiler comment sections and disassemblies are in each image's ELF evidence and disassembly/ folders.","- Targeted module .text section sizes and hashes are in radio-build-provenance.json.",""]
+ report += ["","## Power-path function comparison",f"- Functions compared: {sum(1 for v in function_compare.values() if v.get('available'))}; detailed offsets and instruction similarity in radio-power-function-comparison.json.","","## Radio build provenance",f"- Kernel package version: modified={build_prov['modified']['kernel_package_version']}; official={build_prov['official']['kernel_package_version']}","- Wi-Fi module compiler comment sections and disassemblies are in each image's ELF evidence and disassembly/ folders.","- Targeted module .text section sizes and hashes are in radio-build-provenance.json.",""]
  report += ["","Driver module metadata is in modified/kernel-module-metadata.json and official/kernel-module-metadata.json. First-boot wireless UCI commands are in wireless-default-settings.txt."]
  (out/"REPORT.md").write_text("\n".join(report)+"\n")
  shutil.rmtree(base,ignore_errors=True); print((out/"REPORT.md").read_text())
