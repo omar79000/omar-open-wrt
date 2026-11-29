@@ -61,7 +61,7 @@ def elf_inventory(root,out):
   evidence["section_data"]=section_data
   evidence["comment_sha256"]=hashlib.sha256(cmd(["readelf","-p",".comment",str(p)]).encode()).hexdigest()
   if p.name in {"mt7915e.ko","mt76.ko","mt76-connac-lib.ko","mac80211.ko","cfg80211.ko"}:
-   dis=cmd(["objdump","-drwC",str(p)])
+   dis=cmd(["mipsel-linux-gnu-objdump","-drwC",str(p)])
    dis_dir=out/"disassembly"; dis_dir.mkdir(exist_ok=True)
    (dis_dir/(key+".objdump.txt")).write_text(dis)
   rows[rel]=evidence
