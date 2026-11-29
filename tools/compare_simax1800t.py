@@ -157,18 +157,18 @@ def scan(label,image,base,out):
  (d/"wifi-driver-firmware-regulatory.tsv").write_text("Path\tBytes\tSHA256\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in wifi))
  (d/"calibration-factory-metadata-only.tsv").write_text("Path\tBytes\tSHA256\tFileType\n"+"".join(f"{a}\t{b}\t{c}\t{z}\n" for a,b,c,z in cal))
  # Search readable rootfs text for radio power/regulatory configuration; omit the rejected script entirely.
- radio_re=re.compile(r"(?i)tx\\s*power|txpower|tx[_-]pwr|max[_-]?eirp|power[_-]?limit|antenna[_-]?gain|regulatory\\.db|country\\s*=|htmode|channel\\s*=|cell_density|disassoc_low_ack")
+ radio_re=re.compile(r"(?i)tx\s*power|txpower|tx[_-]pwr|max[_-]?eirp|power[_-]?limit|antenna[_-]?gain|regulatory\.db|country\s*=|htmode|channel\s*=|cell_density|disassoc_low_ack")
  radio_hits=[]
  for p in sorted(root.rglob("*")):
   if not p.is_file() or p.is_symlink() or p.relative_to(root).as_posix()=="etc/uci-defaults/99-vikoomlink-dumb-ap" or p.stat().st_size>512000: continue
   raw=p.read_bytes()
-  if b"\\x00" in raw: continue
+  if b"\x00" in raw: continue
   for no,line in enumerate(raw.decode("utf-8",errors="replace").splitlines(),1):
    if radio_re.search(line):
-    clean=SECRET.sub(r"\\1<REDACTED>",line)
+    clean=SECRET.sub(r"\1<REDACTED>",line)
     clean=MAC.sub("<REDACTED-MAC>",clean)
     radio_hits.append(f"{p.relative_to(root).as_posix()}:{no}: {clean.strip()}")
- (d/"radio-source-search.txt").write_text("\\n".join(radio_hits)+"\\n")
+ (d/"radio-source-search.txt").write_text("\n".join(radio_hits)+"\n")
  # Preserve relevant Wi-Fi initialization scripts for direct review; redact MACs and secrets.
  for rel in ["etc/hotplug.d/firmware/11-mt76-caldata","etc/hotplug.d/ieee80211/10_fix_wifi_mac","etc/board.d/01_leds","etc/board.d/02_network"]:
   p=root/rel
