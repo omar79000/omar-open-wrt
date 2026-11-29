@@ -27,7 +27,7 @@ def elf_inventory(root,out):
  for p in sorted(root.rglob("*.ko")):
   rel=p.relative_to(root).as_posix()
   key=rel.replace("/","__")
-  commands={"header":["readelf","-hW",str(p)],"sections":["readelf","-SW",str(p)],"symbols":["readelf","-Ws",str(p)],"relocations":["readelf","-rW",str(p)],"notes":["readelf","-n",str(p)]}
+  commands={"header":["readelf","-hW",str(p)],"sections":["readelf","-SW",str(p)],"symbols":["readelf","-Ws",str(p)],"relocations":["readelf","-rW",str(p)],"notes":["readelf","-n",str(p)],"comment":["readelf","-p",".comment",str(p)]}
   evidence={}
   for label,args in commands.items():
    result=cmd(args)
@@ -59,6 +59,11 @@ def elf_inventory(root,out):
       text_dir=out/"text-sections"; text_dir.mkdir(exist_ok=True)
       (text_dir/(key+".text.bin")).write_bytes(blob)
   evidence["section_data"]=section_data
+  evidence["comment_sha256"]=hashlib.sha256(cmd(["readelf","-p",".comment",str(p)]).encode()).hexdigest()
+  if p.name in {"mt7915e.ko","mt76.ko","mt76-connac-lib.ko","mac80211.ko","cfg80211.ko"}:
+   dis=cmd(["objdump","-drwC",str(p)])
+   dis_dir=out/"disassembly"; dis_dir.mkdir(exist_ok=True)
+   (dis_dir/(key+".objdump.txt")).write_text(dis)
   rows[rel]=evidence
  return rows
 def parse_regulatory_db(path):
@@ -241,7 +246,11 @@ def scan(label,image,base,out):
  if not (root/"etc/config/wireless").exists():
   (d/"wireless-config-status.txt").write_text("No /etc/config/wireless is embedded; inspect first-boot defaults and runtime-generated configuration.\n")
  if k:
-  ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
+  ss=cmd(["strings",str(k)])
+  (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
+  build_lines=[line for line in ss.splitlines() if re.search(r"Linux version|gcc version|GCC:|clang version|Build date|#1 |OpenWrt|r[0-9]+-",line,re.I)]
+  (d/"kernel-build-strings.txt").write_text("\n".join(build_lines[:500])+"\n")
+  (d/"kernel-build-strings-all-count.txt").write_text(f"total_strings={len(ss.splitlines())}\nmatched_build_strings={len(build_lines)}\n")
  return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"kernel_config":kernel_config_meta,"device_tree":device_tree,"regulatory_db":regulatory_db,"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
 def main():
  ap=argparse.ArgumentParser(); ap.add_argument("--custom",required=True); ap.add_argument("--official",required=True); ap.add_argument("--out",required=True); a=ap.parse_args()
@@ -366,6 +375,16 @@ def main():
  for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
+ build_prov={"modified":{},"official":{}}
+ for label,data in [("modified",x),("official",y)]:
+  pkg=dict(data["packages"])
+  build_prov[label]["kernel_package_version"]=pkg.get("kernel")
+  build_prov[label]["mt76_package_versions"]={k:v for k,v in pkg.items() if k.startswith(("kmod-cfg80211","kmod-mac80211","kmod-mt76","kmod-mt7915"))}
+  for rel in ["lib/modules/6.12.87/mt7915e.ko","lib/modules/6.12.87/mt76.ko","lib/modules/6.12.87/mt76-connac-lib.ko","lib/modules/6.12.87/mac80211.ko","lib/modules/6.12.87/cfg80211.ko"]:
+   ent=data["elf"].get(rel,{})
+   build_prov[label][rel]={"comment_sha256":ent.get("comment_sha256"),"text":ent.get("section_data",{}).get(".text")}
+ (out/"radio-build-provenance.json").write_text(json.dumps(build_prov,indent=2,sort_keys=True))
+ report += ["","## Radio build provenance",f"- Kernel package version: modified={build_prov['modified']['kernel_package_version']}; official={build_prov['official']['kernel_package_version']}","- Wi-Fi module compiler comment sections and disassemblies are in each image's ELF evidence and disassembly/ folders.","- Targeted module .text section sizes and hashes are in radio-build-provenance.json.",""]
  report += ["","Driver module metadata is in modified/kernel-module-metadata.json and official/kernel-module-metadata.json. First-boot wireless UCI commands are in wireless-default-settings.txt."]
  (out/"REPORT.md").write_text("\n".join(report)+"\n")
  shutil.rmtree(base,ignore_errors=True); print((out/"REPORT.md").read_text())
