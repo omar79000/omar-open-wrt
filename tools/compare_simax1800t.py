@@ -72,6 +72,15 @@ def scan(label,image,base,out):
     txt=p.read_text(errors="replace")
     txt=SECRET.sub(r"\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
     (d/("uci-default__"+p.name+".txt")).write_text(txt)
+ mods=[]
+ for p in sorted(root.rglob("*.ko")):
+  fields={}
+  for field in ["vermagic","srcversion","version"]:
+   fields[field]=cmd(["modinfo","-F",field,str(p)]).strip()
+  mods.append({"path":p.relative_to(root).as_posix(),**fields,"bytes":p.stat().st_size,"sha256":digest(p)})
+ (d/"kernel-module-metadata.json").write_text(json.dumps(mods,indent=2))
+ if not (root/"etc/config/wireless").exists():
+  (d/"wireless-config-status.txt").write_text("No /etc/config/wireless is embedded; inspect first-boot defaults and runtime-generated configuration.\n")
  if k:
   ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
  return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"sha":digest(image),"bytes":Path(image).stat().st_size}
@@ -90,7 +99,22 @@ def main():
  (out/"package-differences.tsv").write_text("\n".join(rows)+"\n")
  sm={"modified_sha256":x["sha"],"official_sha256":y["sha"],"modified_bytes":x["bytes"],"official_bytes":y["bytes"],"modified_rootfs_files":len(kx),"official_rootfs_files":len(ky),"identical_common_files":len(kx&ky)-len(changed),"changed_common_files":len(changed),"only_modified":len(ox),"only_official":len(oy),"modified_packages":len(x["packages"]),"official_packages":len(y["packages"]),"package_differences":len(rows)-1,"modified_kernel":x["kernel"],"official_kernel":y["kernel"]}
  (out/"summary.json").write_text(json.dumps(sm,indent=2))
- report=["# SIMAX1800T: modified firmware vs official OpenWrt","","Exact repository binary compared with official OpenWrt 25.12.0 SIMAX1800T sysupgrade image.","Calibration/factory contents are not published; only path, size, file type and SHA-256 metadata are recorded.","","## Image identity",f"- Modified SHA-256: {x['sha']} ({x['bytes']} bytes)",f"- Official SHA-256: {y['sha']} ({y['bytes']} bytes)","","## Root filesystem",f"- Modified files: {len(kx)}; official files: {len(ky)}",f"- Identical common files: {len(kx&ky)-len(changed)}; changed common files: {len(changed)}",f"- Only modified: {len(ox)}; only official: {len(oy)}","","## Packages",f"- Modified: {len(x['packages'])}; official: {len(y['packages'])}; differences: {len(rows)-1}","","## Kernel",f"- Modified kernel: {x['kernel']}",f"- Official kernel: {y['kernel']}","","Evidence: rootfs-changed-files.tsv, package-differences.tsv, per-image Wi-Fi/driver/firmware/regulatory inventories, redacted wireless configs, calibration metadata-only inventories, kernel strings and component hashes.","","A binary/config difference alone does not prove higher real-world coverage or lawful transmit power. RF conclusions require controlled repeatable measurements and regulatory context."]
- (out/"REPORT.md").write_text("\n".join(report)+"\n")
+ report=["# SIMAX1800T: modified firmware vs official OpenWrt","","Exact repository binary compared with official OpenWrt 25.12.4 SIMAX1800T sysupgrade image.","Calibration/factory contents are not published; only path, size, file type and SHA-256 metadata are recorded.","","## Image identity",f"- Modified SHA-256: {x['sha']} ({x['bytes']} bytes)",f"- Official SHA-256: {y['sha']} ({y['bytes']} bytes)","","## Root filesystem",f"- Modified files: {len(kx)}; official files: {len(ky)}",f"- Identical common files: {len(kx&ky)-len(changed)}; changed common files: {len(changed)}",f"- Only modified: {len(ox)}; only official: {len(oy)}","","## Packages",f"- Modified: {len(x['packages'])}; official: {len(y['packages'])}; differences: {len(rows)-1}","","## Kernel",f"- Modified kernel: {x['kernel']}",f"- Official kernel: {y['kernel']}","","Evidence: rootfs-changed-files.tsv, package-differences.tsv, per-image Wi-Fi/driver/firmware/regulatory inventories, redacted wireless configs, calibration metadata-only inventories, kernel strings and component hashes.","","A binary/config difference alone does not prove higher real-world coverage or lawful transmit power. RF conclusions require controlled repeatable measurements and regulatory context."]
+ # Record the Wi-Fi UCI commands embedded in first-boot defaults.
+ wifi_default_lines=[]
+ uci_dir=base/"modified"/"rootfs"/"etc"/"uci-defaults"
+ if uci_dir.is_dir():
+  for p in sorted(uci_dir.iterdir()):
+   if p.is_file():
+    for no,line in enumerate(p.read_text(errors="replace").splitlines(),1):
+     if "wireless." in line or "txpower" in line:
+      wifi_default_lines.append(f"{p.name}:{no}: {line.strip()}")
+ (out/"wireless-default-settings.txt").write_text("\n".join(wifi_default_lines)+"\n")
+ report += ["","## Wi-Fi-specific binary evidence"]
+ for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
+  if q in xm and q in ym:
+   report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
+ report += ["","Driver module metadata is in modified/kernel-module-metadata.json and official/kernel-module-metadata.json. First-boot wireless UCI commands are in wireless-default-settings.txt."]
+ (out/"REPORT.md").write_text("\n".join(report)+"\n")"\n".join(report)+"\n")
  shutil.rmtree(base,ignore_errors=True); print((out/"REPORT.md").read_text())
 if __name__=="__main__": main()
