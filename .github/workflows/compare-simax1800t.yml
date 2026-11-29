@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools file kmod binutils
+          sudo apt-get install -y squashfs-tools file kmod binutils u-boot-tools device-tree-compiler
       - name: Download and verify official SIMAX1800T image
         env:
           OFFICIAL_URL: https://downloads.openwrt.org/releases/25.12.4/targets/ramips/mt7621/openwrt-25.12.4-ramips-mt7621-sim_simax1800t-squashfs-sysupgrade.bin
