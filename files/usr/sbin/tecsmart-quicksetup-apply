@@ -1,0 +1,375 @@
+#!/bin/sh
+
+MODE="$1"
+IP_CIDR="$2"
+SSID="$3"
+CH24="$4"
+CH5="$5"
+COUNTRY="${6:-PA}"
+VLAN_ENABLE="$7"
+VLAN_ID="$8"
+MESH_ID="$9"
+MESH_KEY="${10}"
+WDS_ROLE="${11}"
+WDS_SSID="${12}"
+WDS_KEY="${13}"
+ROUTER_PASS="${14}"
+PPPOE_USER="${15}"
+PPPOE_PASS="${16}"
+
+log() {
+	logger -t tecsmart-quicksetup "$*"
+}
+
+fail() {
+	echo "$1"
+	log "$1"
+	exit 1
+}
+
+validate_ip_cidr() {
+	local ip="$1"
+	local addr prefix octet
+
+	[ -n "$ip" ] || fail "IPv4 address is required, in CIDR form (example: 192.168.1.20/24)"
+
+	echo "$ip" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[1-2][0-9]|3[0-2])$' || \
+		fail "Invalid IPv4 CIDR format"
+
+	addr="${ip%/*}"
+	prefix="${ip#*/}"
+	[ "$addr" != "$ip" ] || fail "IPv4 prefix is missing"
+	old_ifs="$IFS"
+	IFS=.
+	set -- $addr
+	IFS="$old_ifs"
+	for octet in "$@"; do
+		[ "$octet" -le 255 ] 2>/dev/null || fail "IPv4 octets must be between 0 and 255"
+	done
+	[ "$prefix" -ge 0 ] 2>/dev/null && [ "$prefix" -le 32 ] 2>/dev/null || fail "IPv4 prefix must be between 0 and 32"
+}
+
+validate_min8() {
+	local value="$1"
+	local name="$2"
+	[ "${#value}" -ge 8 ] || fail "$name must contain at least 8 characters"
+}
+
+validate_vlan_id() {
+	local vid="$1"
+	[ -n "$vid" ] || fail "VLAN ID is required when VLAN is enabled"
+	echo "$vid" | grep -Eq '^[0-9]+$' || fail "VLAN ID must be numeric"
+	[ "$vid" -ge 1 ] 2>/dev/null || fail "VLAN ID must be between 1 and 4094"
+	[ "$vid" -le 4094 ] 2>/dev/null || fail "VLAN ID must be between 1 and 4094"
+}
+
+sanitize_hostname() {
+	echo "$1" | tr ' ' '-' | tr -cd 'A-Za-z0-9_.-' | cut -c1-63
+}
+
+set_system_hostname() {
+	local hn
+	[ -n "$SSID" ] || return 0
+	hn="$(sanitize_hostname "$SSID")"
+	[ -n "$hn" ] || hn="Tecsmart"
+	uci -q set "system.@system[0].hostname=$hn"
+}
+
+set_router_password() {
+	[ -n "$ROUTER_PASS" ] || return 0
+	printf '%s\n%s\n' "$ROUTER_PASS" "$ROUTER_PASS" | passwd root >/dev/null 2>&1 || \
+		fail "Failed to change router root password"
+}
+
+disable_router_services() {
+	local i
+	for i in firewall dnsmasq odhcpd; do
+		if [ -x "/etc/init.d/$i" ]; then
+			/etc/init.d/"$i" disable >/dev/null 2>&1
+			/etc/init.d/"$i" stop >/dev/null 2>&1
+		fi
+	done
+}
+
+clean_dhcp_for_ap() {
+	uci -q delete dhcp.wan
+	uci -q delete dhcp.lan.ra
+	uci -q delete dhcp.lan.ra_slaac
+	uci -q delete dhcp.lan.ra_flags
+	uci -q delete dhcp.lan.dhcpv6
+	uci -q set dhcp.lan.ignore='1'
+	uci -q set dhcp.lan.dynamicdhcp='0'
+	uci -q set dhcp.lan.dhcpv4='disabled'
+}
+
+disable_br_lan_ipv6() {
+	local sec
+	for sec in $(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)=device/\1/p"); do
+		if [ "$(uci -q get "network.$sec.name")" = "br-lan" ]; then
+			uci -q set "network.$sec.ipv6=0"
+		fi
+	done
+}
+
+clean_network_for_ap() {
+	uci -q delete network.wan
+	uci -q delete network.wan6
+	uci -q delete network.lan.ip6assign
+	uci -q delete network.globals.ula_prefix
+	uci -q set network.globals.packet_steering='0'
+	uci -q set network.lan.defaultroute='0'
+	uci -q set network.lan.delegate='0'
+	disable_br_lan_ipv6
+}
+
+clean_firewall_for_ap() {
+	return 0
+}
+
+setup_lan_ip() {
+	validate_ip_cidr "$IP_CIDR"
+	uci set network.lan.proto='static'
+	uci -q delete network.lan.force_link
+	uci -q delete network.lan.ipaddr
+	uci add_list network.lan.ipaddr="$IP_CIDR"
+	uci -q delete network.lan.netmask
+	uci -q delete network.lan.gateway
+	uci -q delete network.lan.dns
+	uci set network.lan.defaultroute='0'
+	uci set network.lan.delegate='0'
+}
+
+clear_old_quicksetup_vlan() {
+	uci -q delete network.qs_brvlan
+	uci -q delete network.qs_vlan
+	uci -q delete network.BR_VLAN
+	uci -q delete network.VLAN
+	uci -q delete network.VLAN_PORT
+}
+
+setup_br_vlan() {
+	local vid="$1"
+	local vlan_dev
+	validate_vlan_id "$vid"
+	vlan_dev="br-lan.$vid"
+
+	uci set network.VLAN_PORT='device'
+	uci set network.VLAN_PORT.type='8021q'
+	uci set network.VLAN_PORT.device='br-lan'
+	uci set network.VLAN_PORT.vid="$vid"
+	uci set network.VLAN_PORT.name="$vlan_dev"
+	uci set network.VLAN_PORT.ipv6='0'
+
+	uci set network.BR_VLAN='device'
+	uci set network.BR_VLAN.type='bridge'
+	uci set network.BR_VLAN.name='BR-VLAN'
+	uci set network.BR_VLAN.ipv6='0'
+	uci -q delete network.BR_VLAN.ports
+	uci add_list network.BR_VLAN.ports="$vlan_dev"
+
+	uci set network.VLAN='interface'
+	uci set network.VLAN.proto='none'
+	uci set network.VLAN.device='BR-VLAN'
+	uci set network.VLAN.defaultroute='0'
+	uci set network.VLAN.delegate='0'
+}
+
+target_ap_network() {
+	if [ "$VLAN_ENABLE" = "1" ]; then
+		echo "VLAN"
+	else
+		echo "lan"
+	fi
+}
+
+set_radio_channels_country() {
+	local radio band
+	for radio in $(uci show wireless 2>/dev/null | sed -n "s/^\(wireless\.[^.]*\)=wifi-device/\1/p"); do
+		uci set "$radio.disabled=0"
+		[ -n "$COUNTRY" ] && uci set "$radio.country=$COUNTRY"
+		band="$(uci -q get "$radio.band")"
+		case "$band" in
+			2g) [ -n "$CH24" ] && [ "$CH24" != "auto" ] && uci set "$radio.channel=$CH24" ;;
+			5g) [ -n "$CH5" ] && [ "$CH5" != "auto" ] && uci set "$radio.channel=$CH5" ;;
+		esac
+	done
+}
+
+build_ssid_by_band() {
+	case "$2" in
+		2g) echo "${1}-2G" ;;
+		5g) echo "${1}-5G" ;;
+		*) echo "$1" ;;
+	esac
+}
+
+set_wifi_ap_interfaces() {
+	local base_ssid="$1" net="$2" iface dev band final_ssid
+	[ -n "$base_ssid" ] || fail "SSID is empty"
+	for iface in $(uci show wireless 2>/dev/null | sed -n "s/^\(wireless\.[^.]*\)=wifi-iface/\1/p"); do
+		case "$iface" in wireless.qs_mesh|wireless.qs_wds) continue ;; esac
+		dev="$(uci -q get "$iface.device")"
+		band="$(uci -q get "wireless.$dev.band")"
+		final_ssid="$(build_ssid_by_band "$base_ssid" "$band")"
+		uci set "$iface.mode=ap"
+		uci set "$iface.network=$net"
+		uci set "$iface.ssid=$final_ssid"
+		uci set "$iface.isolate=1"
+		uci set "$iface.disassoc_low_ack=0"
+		uci set "$iface.disabled=0"
+	done
+}
+
+get_first_radio() {
+	uci show wireless 2>/dev/null | sed -n "s/^\(wireless\.[^.]*\)=wifi-device/\1/p" | head -n1 | cut -d. -f2
+}
+
+get_first_5g_radio() {
+	local radio band
+	for radio in $(uci show wireless 2>/dev/null | sed -n "s/^\(wireless\.[^.]*\)=wifi-device/\1/p" | cut -d. -f2); do
+		band="$(uci -q get "wireless.$radio.band")"
+		if [ "$band" = "5g" ]; then
+			echo "$radio"
+			return
+		fi
+	done
+	get_first_radio
+}
+
+setup_mesh_interface() {
+	local mesh_id="$1" mesh_key="$2" net="$3" radio
+	[ -n "$mesh_id" ] || fail "Mesh ID is empty"
+	radio="$(get_first_5g_radio)"
+	[ -n "$radio" ] || fail "No wireless radio found for Mesh"
+	uci -q delete wireless.qs_mesh
+	uci set wireless.qs_mesh='wifi-iface'
+	uci set wireless.qs_mesh.device="$radio"
+	uci set wireless.qs_mesh.mode='mesh'
+	uci set wireless.qs_mesh.mesh_id="$mesh_id"
+	uci set wireless.qs_mesh.network="$net"
+	if [ -n "$mesh_key" ]; then
+		validate_min8 "$mesh_key" "Mesh password"
+		uci set wireless.qs_mesh.encryption='sae'
+		uci set wireless.qs_mesh.key="$mesh_key"
+	else
+		uci set wireless.qs_mesh.encryption='none'
+		uci -q delete wireless.qs_mesh.key
+	fi
+	uci set wireless.qs_mesh.disabled='0'
+}
+
+setup_wds_interface() {
+	local role="$1" ssid="$2" key="$3" net="$4" radio mode
+	[ -n "$role" ] || fail "Select WDS role: sender or receiver"
+	[ -n "$ssid" ] || fail "WDS SSID is empty"
+	case "$role" in
+		ap) mode="ap" ;;
+		sta) mode="sta" ;;
+		*) fail "Invalid WDS role" ;;
+	esac
+	radio="$(get_first_5g_radio)"
+	[ -n "$radio" ] || fail "No wireless radio found for WDS"
+	uci -q delete wireless.qs_wds
+	uci set wireless.qs_wds='wifi-iface'
+	uci set wireless.qs_wds.device="$radio"
+	uci set wireless.qs_wds.mode="$mode"
+	uci set wireless.qs_wds.ssid="$ssid"
+	uci set wireless.qs_wds.wds='1'
+	uci set wireless.qs_wds.network="$net"
+	if [ -n "$key" ]; then
+		validate_min8 "$key" "WDS password"
+		uci set wireless.qs_wds.encryption='psk2'
+		uci set wireless.qs_wds.key="$key"
+	else
+		uci set wireless.qs_wds.encryption='none'
+		uci -q delete wireless.qs_wds.key
+	fi
+	uci set wireless.qs_wds.disabled='0'
+}
+
+reboot_after_apply() {
+	(sleep 5; reboot) >/dev/null 2>&1 &
+}
+
+reload_after_apply() {
+	uci commit system
+	uci commit network
+	uci commit wireless
+	uci commit dhcp 2>/dev/null
+	uci commit firewall 2>/dev/null
+	/etc/init.d/system reload >/dev/null 2>&1
+	/etc/init.d/network reload >/dev/null 2>&1
+	wifi reload >/dev/null 2>&1
+	reboot_after_apply
+}
+
+prepare_ap_base() {
+	disable_router_services
+	clean_dhcp_for_ap
+	clean_firewall_for_ap
+	clean_network_for_ap
+	setup_lan_ip
+	set_system_hostname
+	set_router_password
+	clear_old_quicksetup_vlan
+	if [ "$VLAN_ENABLE" = "1" ]; then
+		setup_br_vlan "$VLAN_ID"
+	fi
+	set_radio_channels_country
+}
+
+apply_ap_mode() {
+	local net
+	log "Applying Access Point mode"
+	prepare_ap_base
+	net="$(target_ap_network)"
+	set_wifi_ap_interfaces "$SSID" "$net"
+	reload_after_apply
+}
+
+apply_mesh_mode() {
+	local net
+	log "Applying Mesh + AP mode"
+	prepare_ap_base
+	net="$(target_ap_network)"
+	set_wifi_ap_interfaces "$SSID" "$net"
+	setup_mesh_interface "$MESH_ID" "$MESH_KEY" "$net"
+	reload_after_apply
+}
+
+apply_wds_mode() {
+	local net
+	log "Applying WDS mode"
+	prepare_ap_base
+	net="$(target_ap_network)"
+	set_wifi_ap_interfaces "$SSID" "$net"
+	setup_wds_interface "$WDS_ROLE" "$WDS_SSID" "$WDS_KEY" "$net"
+	reload_after_apply
+}
+
+apply_pppoe_mode() {
+	log "Applying PPPoE mode"
+	[ -n "$PPPOE_USER" ] || fail "PPPoE username is empty"
+	[ -n "$PPPOE_PASS" ] || fail "PPPoE password is empty"
+	set_router_password
+	uci set network.wan='interface'
+	uci set network.wan.proto='pppoe'
+	uci set network.wan.username="$PPPOE_USER"
+	uci set network.wan.password="$PPPOE_PASS"
+	uci commit system
+	uci commit network
+	/etc/init.d/system reload >/dev/null 2>&1
+	/etc/init.d/network reload >/dev/null 2>&1
+	reboot_after_apply
+}
+
+case "$MODE" in
+	ap) apply_ap_mode ;;
+	mesh) apply_mesh_mode ;;
+	wds) apply_wds_mode ;;
+	pppoe) apply_pppoe_mode ;;
+	*) fail "Unsupported mode: $MODE" ;;
+esac
+
+echo "OK"
+exit 0
