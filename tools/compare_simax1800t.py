@@ -63,33 +63,33 @@ def elf_inventory(root,out):
  return rows
 def parse_regulatory_db(path):
  data=Path(path).read_bytes()
- if len(data)<20: return {"available":False,"error":"file too short"}
- magic,version,country_ptr,ncountries,sig_ptr=struct.unpack_from(">IIIII",data,0)
+ if len(data)<8: return {"available":False,"error":"file too short"}
+ magic,version=struct.unpack_from(">II",data,0)
  if magic!=0x52474442: return {"available":False,"error":f"unexpected magic {magic:#x}"}
- if country_ptr>=len(data) or sig_ptr+4>len(data): return {"available":False,"error":"invalid table pointer"}
- siglen=struct.unpack_from(">I",data,sig_ptr)[0]
+ if version!=20: return {"available":False,"error":f"unsupported regulatory.db version {version}"}
  countries={}
- for i in range(ncountries):
-  off=country_ptr+i*8
-  if off+8>len(data): raise ValueError("country table exceeds regulatory.db bounds")
-  alpha2=data[off:off+2].decode("ascii",errors="replace")
-  dfs=data[off+3]
-  collection=struct.unpack_from(">I",data,off+4)[0]
-  if collection+4>len(data): raise ValueError("invalid rule collection pointer")
-  count=struct.unpack_from(">I",data,collection)[0]
+ off=8
+ while off+4<=len(data):
+  alpha=data[off:off+2]
+  if alpha!=b"00" and not re.fullmatch(rb"[A-Z]{2}",alpha): break
+  collection=struct.unpack_from(">H",data,off+2)[0]*4
+  if collection+4>len(data) or data[collection]!=3 or data[collection+3]!=0 or data[collection+1]>64: break
+  count=data[collection+1]
+  dfs=data[collection+2]
   rules=[]
   for j in range(count):
-   ptr=collection+4+j*4
-   if ptr+4>len(data): raise ValueError("truncated rule collection")
-   rule_off=struct.unpack_from(">I",data,ptr)[0]
-   if rule_off+12>len(data): raise ValueError("invalid regulatory rule pointer")
-   freq_off,power_off,flags=struct.unpack_from(">III",data,rule_off)
-   if freq_off+12>len(data) or power_off+8>len(data): raise ValueError("invalid frequency or power pointer")
-   start,end,maxbw=struct.unpack_from(">III",data,freq_off)
-   gain,eirp=struct.unpack_from(">II",data,power_off)
-   rules.append({"start_khz":start,"end_khz":end,"max_bw_khz":maxbw,"max_antenna_gain_cdbi":gain,"max_eirp_cdbm":eirp,"flags":flags})
-  countries[alpha2]={"dfs_region":dfs,"rules":sorted(rules,key=lambda z:(z["start_khz"],z["end_khz"],z["max_bw_khz"],z["flags"],z["max_eirp_cdbm"],z["max_antenna_gain_cdbi"]))}
- return {"available":True,"version":version,"country_count":ncountries,"signature_length":siglen,"sha256":hashlib.sha256(data).hexdigest(),"countries":countries}
+   ptr=collection+4+j*2
+   if ptr+2>len(data): raise ValueError("truncated country rule collection")
+   rule_off=struct.unpack_from(">H",data,ptr)[0]*4
+   if rule_off+16>len(data): raise ValueError("invalid version-20 rule pointer")
+   rule_len,flags,eirp=struct.unpack_from(">BBH",data,rule_off)
+   start_khz,end_khz,max_bw_khz=struct.unpack_from(">III",data,rule_off+4)
+   if rule_len<16 or rule_len>len(data)-rule_off: raise ValueError("invalid regulatory rule length")
+   rules.append({"start_khz":start_khz,"end_khz":end_khz,"max_bw_khz":max_bw_khz,"max_antenna_gain_cdbi":0,"max_eirp_cdbm":eirp,"flags":flags,"rule_len":rule_len})
+  countries[alpha.decode("ascii")]={"dfs_region":dfs,"rules":sorted(rules,key=lambda z:(z["start_khz"],z["end_khz"],z["max_bw_khz"],z["flags"],z["max_eirp_cdbm"]))}
+  off+=4
+ if not countries: return {"available":False,"error":"no valid country records found"}
+ return {"available":True,"version":version,"country_count":len(countries),"signature_length":None,"country_table_end":off,"sha256":hashlib.sha256(data).hexdigest(),"countries":countries}
 def extract_kernel_config(kernel):
  data=Path(kernel).read_bytes()
  start=data.find(b"IKCFG_ST")
