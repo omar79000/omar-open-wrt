@@ -63,14 +63,14 @@ def scan(label,image,base,out):
   p=root/rel
   if p.is_file():
    txt=p.read_text(errors="replace")
-   txt=SECRET.sub(r"\\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
+   txt=SECRET.sub(r"\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
    dest=d/(rel.replace("/","__")+".txt"); dest.write_text(txt)
  uci_defaults=root/"etc/uci-defaults"
  if uci_defaults.is_dir():
   for p in sorted(uci_defaults.iterdir()):
    if p.is_file() and p.stat().st_size<100000:
     txt=p.read_text(errors="replace")
-    txt=SECRET.sub(r"\\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
+    txt=SECRET.sub(r"\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
     (d/("uci-default__"+p.name+".txt")).write_text(txt)
  if k:
   ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])

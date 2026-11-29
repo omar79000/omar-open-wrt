@@ -30,8 +30,8 @@ jobs:
           sudo apt-get install -y squashfs-tools file binwalk xz-utils zstd
       - name: Download and verify official SIMAX1800T image
         env:
-          OFFICIAL_URL: https://downloads.openwrt.org/releases/25.12.0/targets/ramips/mt7621/openwrt-25.12.0-ramips-mt7621-sim_simax1800t-squashfs-sysupgrade.bin
-          OFFICIAL_SHA256: f0aa9ded0e2dd539f820a3e11dbc754b513ee1c0c6563f0f75c0dc0e56f5c858
+          OFFICIAL_URL: https://downloads.openwrt.org/releases/25.12.4/targets/ramips/mt7621/openwrt-25.12.4-ramips-mt7621-sim_simax1800t-squashfs-sysupgrade.bin
+          OFFICIAL_SHA256: cd1a8f3724f669aca2be5bc18e29a694651d26289926a65f46a1a0089de512b6
         run: |
           set -euo pipefail
           curl --fail --location --retry 4 --retry-delay 3 "$OFFICIAL_URL" -o "$RUNNER_TEMP/openwrt-official.bin"
