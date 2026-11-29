@@ -43,6 +43,19 @@ def elf_inventory(root,out):
   evidence["symbol_count"]=len(symbols)
   evidence["symbols_sha256"]=hashlib.sha256(json.dumps(sorted(symbols,key=lambda z:(z["name"],z["type"],z["binding"],z["section"])),sort_keys=True).encode()).hexdigest()
   evidence["symbols"]=symbols
+  imports=sorted(set(z["name"] for z in symbols if z["binding"]=="GLOBAL" and z["section"]=="UND" and z["name"]))
+  evidence["imports"]=imports
+  evidence["imports_sha256"]=hashlib.sha256(json.dumps(imports).encode()).hexdigest()
+  section_data={}
+  raw=Path(p).read_bytes()
+  for line in evidence["sections"].splitlines():
+   sm=re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)",line)
+   if sm:
+    index,name,stype,address,offset,size=sm.groups()
+    if stype!="NOBITS":
+     start=int(offset,16); length=int(size,16); blob=raw[start:start+length]
+     section_data[name]={"bytes":length,"sha256":hashlib.sha256(blob).hexdigest()}
+  evidence["section_data"]=section_data
   rows[rel]=evidence
  return rows
 def extract_kernel_config(kernel):
@@ -145,6 +158,14 @@ def main():
    elf_compare[path]["symbol_inventory_identical"]=left["symbols_sha256"]==right["symbols_sha256"]
    elf_compare[path]["symbol_count_modified"]=left["symbol_count"]
    elf_compare[path]["symbol_count_official"]=right["symbol_count"]
+   elf_compare[path]["imports_identical"]=left["imports_sha256"]==right["imports_sha256"]
+   elf_compare[path]["imports_modified_only"]=sorted(set(left["imports"])-set(right["imports"]))
+   elf_compare[path]["imports_official_only"]=sorted(set(right["imports"])-set(left["imports"]))
+   for section in [".text",".rodata",".rodata.str1.4",".modinfo",".data",".gnu.linkonce.this_module"]:
+    ls=left["section_data"].get(section); rs=right["section_data"].get(section)
+    elf_compare[path][section+"_identical"]=(ls is not None and rs is not None and ls["sha256"]==rs["sha256"])
+    elf_compare[path][section+"_modified_bytes"]=ls["bytes"] if ls else None
+    elf_compare[path][section+"_official_bytes"]=rs["bytes"] if rs else None
    for field in ["header_sha256","sections_sha256","symbols_sha256","relocations_sha256","notes_sha256"]:
     elf_compare[path][field+"_identical"]=left[field]==right[field]
  (out/"kernel-module-elf-comparison.json").write_text(json.dumps(elf_compare,indent=2,sort_keys=True))
@@ -193,7 +214,7 @@ def main():
      if "wireless." in line or "txpower" in line:
       wifi_default_lines.append(f"{p.name}:{no}: {line.strip()}")
  (out/"wireless-default-settings.txt").write_text("\n".join(wifi_default_lines)+"\n")
- report += ["","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical symbol inventories: {sum(1 for z in elf_compare.values() if z.get('symbol_inventory_identical') is True)}","- Full ELF headers, sections, symbols, relocations and notes are retained under each image\u2019s elf/ directory.","","## Wi-Fi-specific binary evidence"]
+ report += ["","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical imported kernel-symbol sets: {sum(1 for z in elf_compare.values() if z.get('imports_identical') is True)}",f"- Modules with identical .text sections: {sum(1 for z in elf_compare.values() if z.get('.text_identical') is True)}","- Per-section byte hashes and imported-symbol differences are included, separating code from symbol-table/metadata changes.","","## Wi-Fi-specific binary evidence"]
  for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
