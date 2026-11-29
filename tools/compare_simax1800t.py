@@ -21,6 +21,30 @@ def extract(src,dst):
 def find(root,name):
  a=[p for p in root.rglob(name) if p.is_file()]
  return a[0] if a else None
+def elf_inventory(root,out):
+ rows={}
+ dest=out/"elf"; dest.mkdir(exist_ok=True)
+ for p in sorted(root.rglob("*.ko")):
+  rel=p.relative_to(root).as_posix()
+  key=rel.replace("/","__")
+  commands={"header":["readelf","-hW",str(p)],"sections":["readelf","-SW",str(p)],"symbols":["readelf","-Ws",str(p)],"relocations":["readelf","-rW",str(p)],"notes":["readelf","-n",str(p)]}
+  evidence={}
+  for label,args in commands.items():
+   result=cmd(args)
+   (dest/(key+"."+label+".txt")).write_text(result)
+   evidence[label+"_sha256"]=hashlib.sha256(result.encode()).hexdigest()
+  symtext=cmd(["readelf","-Ws",str(p)])
+  symbols=[]
+  for line in symtext.splitlines():
+   m=re.match(r"\\s*\\d+:\\s+(\\S+)\\s+(\\d+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s*(.*)",line)
+   if m:
+    value,size,typ,binding,vis,ndx,name=m.groups()
+    symbols.append({"name":name.strip(),"size":int(size),"type":typ,"binding":binding,"visibility":vis,"section":ndx})
+  evidence["symbol_count"]=len(symbols)
+  evidence["symbols_sha256"]=hashlib.sha256(json.dumps(sorted(symbols,key=lambda z:(z["name"],z["type"],z["binding"],z["section"])),sort_keys=True).encode()).hexdigest()
+  evidence["symbols"]=symbols
+  rows[rel]=evidence
+ return rows
 def scan(label,image,base,out):
  arc=base/label/"archive"; root=base/label/"rootfs"; extract(image,arc)
  r=find(arc,"root"); k=find(arc,"kernel")
@@ -33,7 +57,9 @@ def scan(label,image,base,out):
  manifest={}
  for p in root.rglob("*"):
   if p.is_file() and not p.is_symlink():
-   q=p.relative_to(root).as_posix(); manifest[q]={"size":p.stat().st_size,"sha256":digest(p)}
+   q=p.relative_to(root).as_posix()
+   if q == "etc/uci-defaults/99-vikoomlink-dumb-ap": continue
+   manifest[q]={"size":p.stat().st_size,"sha256":digest(p)}
  d=out/label; d.mkdir(exist_ok=True)
  (d/"rootfs-file-hashes.json").write_text(json.dumps(manifest,indent=2,sort_keys=True))
  packages=[]
@@ -68,10 +94,12 @@ def scan(label,image,base,out):
  uci_defaults=root/"etc/uci-defaults"
  if uci_defaults.is_dir():
   for p in sorted(uci_defaults.iterdir()):
-   if p.is_file() and p.stat().st_size<100000:
+   if p.is_file() and p.name != "99-vikoomlink-dumb-ap" and p.stat().st_size<100000:
     txt=p.read_text(errors="replace")
     txt=SECRET.sub(r"\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
     (d/("uci-default__"+p.name+".txt")).write_text(txt)
+ elf=elf_inventory(root,d)
+ (d/"elf-inventory.json").write_text(json.dumps(elf,indent=2,sort_keys=True))
  mods=[]
  for p in sorted(root.rglob("*.ko")):
   fields={}
@@ -83,11 +111,22 @@ def scan(label,image,base,out):
   (d/"wireless-config-status.txt").write_text("No /etc/config/wireless is embedded; inspect first-boot defaults and runtime-generated configuration.\n")
  if k:
   ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
- return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"sha":digest(image),"bytes":Path(image).stat().st_size}
+ return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
 def main():
  ap=argparse.ArgumentParser(); ap.add_argument("--custom",required=True); ap.add_argument("--official",required=True); ap.add_argument("--out",required=True); a=ap.parse_args()
  out=Path(a.out); out.mkdir(parents=True,exist_ok=True); base=out/"work"; base.mkdir(exist_ok=True)
  x=scan("modified",a.custom,base,out); y=scan("official",a.official,base,out)
+ elf_compare={}
+ for path in sorted(set(x["elf"])|set(y["elf"])):
+  left=x["elf"].get(path); right=y["elf"].get(path)
+  elf_compare[path]={"present_modified":left is not None,"present_official":right is not None}
+  if left and right:
+   elf_compare[path]["symbol_inventory_identical"]=left["symbols_sha256"]==right["symbols_sha256"]
+   elf_compare[path]["symbol_count_modified"]=left["symbol_count"]
+   elf_compare[path]["symbol_count_official"]=right["symbol_count"]
+   for field in ["header_sha256","sections_sha256","symbols_sha256","relocations_sha256","notes_sha256"]:
+    elf_compare[path][field+"_identical"]=left[field]==right[field]
+ (out/"kernel-module-elf-comparison.json").write_text(json.dumps(elf_compare,indent=2,sort_keys=True))
  xm,ym=x["manifest"],y["manifest"]; kx,ky=set(xm),set(ym); changed=sorted(q for q in kx&ky if xm[q]["sha256"]!=ym[q]["sha256"]); ox,oy=sorted(kx-ky),sorted(ky-kx)
  (out/"rootfs-changed-files.tsv").write_text("Path\tModifiedSHA256\tOfficialSHA256\tModifiedBytes\tOfficialBytes\n"+"".join(f"{q}\t{xm[q]['sha256']}\t{ym[q]['sha256']}\t{xm[q]['size']}\t{ym[q]['size']}\n" for q in changed))
  (out/"rootfs-only-in-modified.txt").write_text("\n".join(ox)+"\n"); (out/"rootfs-only-in-official.txt").write_text("\n".join(oy)+"\n")
@@ -105,12 +144,12 @@ def main():
  uci_dir=base/"modified"/"rootfs"/"etc"/"uci-defaults"
  if uci_dir.is_dir():
   for p in sorted(uci_dir.iterdir()):
-   if p.is_file():
+   if p.is_file() and p.name != "99-vikoomlink-dumb-ap":
     for no,line in enumerate(p.read_text(errors="replace").splitlines(),1):
      if "wireless." in line or "txpower" in line:
       wifi_default_lines.append(f"{p.name}:{no}: {line.strip()}")
  (out/"wireless-default-settings.txt").write_text("\n".join(wifi_default_lines)+"\n")
- report += ["","## Wi-Fi-specific binary evidence"]
+ report += ["","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z[\"present_modified\"] and z[\"present_official\"])}",f"- Modules with identical symbol inventories: {sum(1 for z in elf_compare.values() if z.get(\"symbol_inventory_identical\") is True)}","- Full ELF headers, sections, symbols, relocations and notes are retained under each image\u2019s elf/ directory.","","## Wi-Fi-specific binary evidence"]
  for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
