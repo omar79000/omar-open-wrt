@@ -39,7 +39,7 @@ def elf_inventory(root,out):
    m=re.match(r"\s*\d+:\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)",line)
    if m:
     value,size,typ,binding,vis,ndx,name=m.groups()
-    symbols.append({"name":name.strip(),"size":int(size),"type":typ,"binding":binding,"visibility":vis,"section":ndx})
+    symbols.append({"name":name.strip(),"value":int(value,16),"size":int(size),"type":typ,"binding":binding,"visibility":vis,"section":ndx})
   evidence["symbol_count"]=len(symbols)
   evidence["symbols_sha256"]=hashlib.sha256(json.dumps(sorted(symbols,key=lambda z:(z["name"],z["type"],z["binding"],z["section"])),sort_keys=True).encode()).hexdigest()
   evidence["symbols"]=symbols
@@ -55,6 +55,9 @@ def elf_inventory(root,out):
     if stype!="NOBITS":
      start=int(offset,16); length=int(size,16); blob=raw[start:start+length]
      section_data[name]={"bytes":length,"sha256":hashlib.sha256(blob).hexdigest()}
+     if name==".text" and p.name in {"mt7915e.ko","mt76.ko","mt76-connac-lib.ko","mac80211.ko","cfg80211.ko"}:
+      text_dir=out/"text-sections"; text_dir.mkdir(exist_ok=True)
+      (text_dir/(key+".text.bin")).write_bytes(blob)
   evidence["section_data"]=section_data
   rows[rel]=evidence
  return rows
