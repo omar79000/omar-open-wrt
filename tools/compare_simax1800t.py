@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, gzip, hashlib, json, os, re, shutil, struct, subprocess, tarfile
+import argparse, difflib, gzip, hashlib, json, os, re, shutil, struct, subprocess, tarfile
 from pathlib import Path
 WIFI=re.compile(r"(mt76|mediatek|mt7915|wireless|wifi|wlan|regulatory|cfg80211|mac80211|firmware)",re.I)
 CAL=re.compile(r"(eeprom|calib|factory|nvram|art|boarddata)",re.I)
@@ -156,6 +156,19 @@ def scan(label,image,base,out):
   if CAL.search(q): cal.append((q,m["size"],m["sha256"],cmd(["file","-b",str(p)]).strip()))
  (d/"wifi-driver-firmware-regulatory.tsv").write_text("Path\tBytes\tSHA256\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in wifi))
  (d/"calibration-factory-metadata-only.tsv").write_text("Path\tBytes\tSHA256\tFileType\n"+"".join(f"{a}\t{b}\t{c}\t{z}\n" for a,b,c,z in cal))
+ # Search readable rootfs text for radio power/regulatory configuration; omit the rejected script entirely.
+ radio_re=re.compile(r"(?i)tx\\s*power|txpower|tx[_-]pwr|max[_-]?eirp|power[_-]?limit|antenna[_-]?gain|regulatory\\.db|country\\s*=|htmode|channel\\s*=|cell_density|disassoc_low_ack")
+ radio_hits=[]
+ for p in sorted(root.rglob("*")):
+  if not p.is_file() or p.is_symlink() or p.relative_to(root).as_posix()=="etc/uci-defaults/99-vikoomlink-dumb-ap" or p.stat().st_size>512000: continue
+  raw=p.read_bytes()
+  if b"\\x00" in raw: continue
+  for no,line in enumerate(raw.decode("utf-8",errors="replace").splitlines(),1):
+   if radio_re.search(line):
+    clean=SECRET.sub(r"\\1<REDACTED>",line)
+    clean=MAC.sub("<REDACTED-MAC>",clean)
+    radio_hits.append(f"{p.relative_to(root).as_posix()}:{no}: {clean.strip()}")
+ (d/"radio-source-search.txt").write_text("\\n".join(radio_hits)+"\\n")
  # Preserve relevant Wi-Fi initialization scripts for direct review; redact MACs and secrets.
  for rel in ["etc/hotplug.d/firmware/11-mt76-caldata","etc/hotplug.d/ieee80211/10_fix_wifi_mac","etc/board.d/01_leds","etc/board.d/02_network"]:
   p=root/rel
@@ -230,6 +243,9 @@ def main():
   (out/"kernel-config-wireless-differences.tsv").write_text("Option\tModified\tOfficial\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in relevant))
   config_compare.update({"different_options":len(diffs),"wireless_relevant_differences":len(relevant),"modified_enabled_options_md5":x["kernel_config"]["enabled_options_md5"],"official_enabled_options_md5":y["kernel_config"]["enabled_options_md5"]})
  (out/"kernel-config-comparison.json").write_text(json.dumps(config_compare,indent=2,sort_keys=True))
+ radio_m=(out/"modified"/"radio-source-search.txt").read_text(errors="replace").splitlines()
+ radio_o=(out/"official"/"radio-source-search.txt").read_text(errors="replace").splitlines()
+ (out/"radio-source-search-diff.txt").write_text("".join(difflib.unified_diff(radio_o,radio_m,fromfile="official radio-related text",tofile="modified radio-related text")))
  regdb_compare={"modified_available":bool(x["regulatory_db"] and x["regulatory_db"].get("available")),"official_available":bool(y["regulatory_db"] and y["regulatory_db"].get("available"))}
  regdb_rows=["Country\\tStatus\\tStartMHz\\tEndMHz\\tMaxBandwidthMHz\\tModifiedEIRPdBm\\tOfficialEIRPdBm\\tModifiedGainDbi\\tOfficialGainDbi\\tFlags"]
  if regdb_compare["modified_available"] and regdb_compare["official_available"]:
@@ -282,7 +298,7 @@ def main():
      if "wireless." in line or "txpower" in line:
       wifi_default_lines.append(f"{p.name}:{no}: {line.strip()}")
  (out/"wireless-default-settings.txt").write_text("\n".join(wifi_default_lines)+"\n")
- report += ["","## Regulatory database comparison",f"- Regulatory database analysis: {regdb_compare}","- Country-specific EIRP, antenna-gain and frequency-rule differences are in regulatory-db-differences.tsv.","","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical imported kernel-symbol sets: {sum(1 for z in elf_compare.values() if z.get('imports_identical') is True)}",f"- Modules with identical .text sections: {sum(1 for z in elf_compare.values() if z.get('.text_identical') is True)}","- Per-section byte hashes and imported-symbol differences are included, separating code from symbol-table/metadata changes.","","## Wi-Fi-specific binary evidence"]
+ report += ["","## Radio source text scan",f"- Modified text matches: {len(radio_m)}; official text matches: {len(radio_o)}","- Full matches and unified differences are in radio-source-search.txt and radio-source-search-diff.txt; the excluded script is omitted.","","## Regulatory database comparison",f"- Regulatory database analysis: {regdb_compare}","- Country-specific EIRP, antenna-gain and frequency-rule differences are in regulatory-db-differences.tsv.","","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical imported kernel-symbol sets: {sum(1 for z in elf_compare.values() if z.get('imports_identical') is True)}",f"- Modules with identical .text sections: {sum(1 for z in elf_compare.values() if z.get('.text_identical') is True)}","- Per-section byte hashes and imported-symbol differences are included, separating code from symbol-table/metadata changes.","","## Wi-Fi-specific binary evidence"]
  for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
