@@ -2,6 +2,8 @@ name: SIMAX1800T Binary Forensic Analysis
 
 on:
   workflow_dispatch:
+  push:
+    branches: [fix/forensic-squashfs-permissions]
 
 permissions:
   contents: read
@@ -50,7 +52,7 @@ jobs:
           test -n "$ROOT"
           test -n "$KERNEL"
           unsquashfs -s "$ROOT" > analysis/report/squashfs-info.txt
-          unsquashfs -d analysis/rootfs "$ROOT" > analysis/report/squashfs-extraction.log
+          sudo unsquashfs -d analysis/rootfs "$ROOT" > analysis/report/squashfs-extraction.log
 
           {
             echo "## Package inventory"
