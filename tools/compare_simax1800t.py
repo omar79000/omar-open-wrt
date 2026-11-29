@@ -36,7 +36,7 @@ def elf_inventory(root,out):
   symtext=cmd(["readelf","-Ws",str(p)])
   symbols=[]
   for line in symtext.splitlines():
-   m=re.match(r"\\s*\\d+:\\s+(\\S+)\\s+(\\d+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s*(.*)",line)
+   m=re.match(r"\s*\d+:\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)",line)
    if m:
     value,size,typ,binding,vis,ndx,name=m.groups()
     symbols.append({"name":name.strip(),"size":int(size),"type":typ,"binding":binding,"visibility":vis,"section":ndx})
