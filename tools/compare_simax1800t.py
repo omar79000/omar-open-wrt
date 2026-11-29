@@ -127,6 +127,11 @@ def extract_device_trees(kernel,out,label):
      textdata=dts.read_text(errors="replace") if dts.exists() else ""
      compatible=re.findall(r'compatible\s*=\s*((?:"[^"]+"\s*,?\s*)+);',textdata)
      model=re.findall(r'model\s*=\s*"([^"]+)"',textdata)
+     if not compatible and not model:
+      dtb.unlink(missing_ok=True)
+      if dts.exists(): dts.unlink()
+      pos+=4
+      continue
      found.append({"name":name,"offset":pos,"bytes":len(blob),"sha256":sha,"dts":dts.name if dts.exists() else None,"model":model[:4],"compatible":compatible[:4],"dtc_ok":dts.exists()})
   pos+=4
  items=[]
@@ -253,7 +258,7 @@ def main():
     dm=(out/"modified"/"device-tree"/a1["dts"]).read_text(errors="replace").splitlines()
     do=(out/"official"/"device-tree"/b1["dts"]).read_text(errors="replace").splitlines()
     diff=list(difflib.unified_diff(do,dm,fromfile="official "+b1["name"],tofile="modified "+a1["name"],n=3))
-    diffpath=out/"device-tree-"+a1["name"]+"-vs-"+b1["name"]+".diff"
+    diffpath=out/("device-tree-"+a1["name"]+"-vs-"+b1["name"]+".diff")
     diffpath.write_text("\n".join(diff)+"\n")
     entry["dts_identical"]=dm==do
     entry["diff_file"]=diffpath.name
