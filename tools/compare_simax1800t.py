@@ -100,6 +100,46 @@ def extract_kernel_config(kernel):
   return gzip.decompress(data[start+8:end]).decode("utf-8",errors="replace")
  except Exception:
   return None
+
+def extract_device_trees(kernel,out,label):
+ dest=out/label/"device-tree"; dest.mkdir(parents=True,exist_ok=True)
+ if not kernel: return {"available":False,"items":[]}
+ data=Path(kernel).read_bytes()
+ found=[]; pos=0
+ while True:
+  pos=data.find(b"\xd0\x0d\xfe\xed",pos)
+  if pos<0: break
+  if pos+40<=len(data):
+   total=struct.unpack_from(">I",data,pos+4)[0]
+   version=struct.unpack_from(">I",data,pos+20)[0]
+   struct_off=struct.unpack_from(">I",data,pos+8)[0]
+   strings_off=struct.unpack_from(">I",data,pos+12)[0]
+   if 40<=total<=len(data)-pos and 16<=version<=20 and 40<=struct_off<total and 40<=strings_off<total:
+    blob=data[pos:pos+total]
+    sha=hashlib.sha256(blob).hexdigest()
+    if all(x["sha256"]!=sha for x in found):
+     name=f"dtb-{len(found):02d}-{sha[:12]}"
+     dtb=dest/(name+".dtb"); dtb.write_bytes(blob)
+     dts=dest/(name+".dts")
+     result=subprocess.run(["dtc","-I","dtb","-O","dts","-o",str(dts),str(dtb)],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+     if result.returncode:
+      (dest/(name+".dtc.log")).write_text(result.stdout)
+     textdata=dts.read_text(errors="replace") if dts.exists() else ""
+     compatible=re.findall(r'compatible\s*=\s*((?:"[^"]+"\s*,?\s*)+);',textdata)
+     model=re.findall(r'model\s*=\s*"([^"]+)"',textdata)
+     found.append({"name":name,"offset":pos,"bytes":len(blob),"sha256":sha,"dts":dts.name if dts.exists() else None,"model":model[:4],"compatible":compatible[:4],"dtc_ok":dts.exists()})
+  pos+=4
+ items=[]
+ for item in found:
+  items.append(item)
+  if item.get("dts"):
+   txt=(dest/item["dts"]).read_text(errors="replace")
+   relevant=[line.strip() for line in txt.splitlines() if re.search(r'power-limits|txpower|eeprom|nvmem|factory|mediatek,|wifi@|wlan',line,re.I)]
+   (dest/(item["name"]+".radio-relevant.txt")).write_text("\n".join(relevant)+"\n")
+ result={"available":bool(items),"items":items,"count":len(items)}
+ (dest/"inventory.json").write_text(json.dumps(result,indent=2,sort_keys=True))
+ return result
+
 def scan(label,image,base,out):
  arc=base/label/"archive"; root=base/label/"rootfs"; extract(image,arc)
  r=find(arc,"root"); k=find(arc,"kernel")
@@ -124,6 +164,7 @@ def scan(label,image,base,out):
   regulatory_db=parse_regulatory_db(regdb_path)
   (d/"regulatory-db.json").write_text(json.dumps(regulatory_db,indent=2,sort_keys=True))
  kernel_config=extract_kernel_config(k) if k else None
+ device_tree=extract_device_trees(k,out,label)
  if kernel_config is not None:
   (d/"kernel-config.txt").write_text(kernel_config)
   enabled=sorted(line for line in kernel_config.splitlines() if re.match(r"^CONFIG_[A-Za-z0-9_]+=[ym]$",line))
@@ -196,11 +237,29 @@ def scan(label,image,base,out):
   (d/"wireless-config-status.txt").write_text("No /etc/config/wireless is embedded; inspect first-boot defaults and runtime-generated configuration.\n")
  if k:
   ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
- return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"kernel_config":kernel_config_meta,"regulatory_db":regulatory_db,"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
+ return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"kernel_config":kernel_config_meta,"device_tree":device_tree,"regulatory_db":regulatory_db,"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
 def main():
  ap=argparse.ArgumentParser(); ap.add_argument("--custom",required=True); ap.add_argument("--official",required=True); ap.add_argument("--out",required=True); a=ap.parse_args()
  out=Path(a.out); out.mkdir(parents=True,exist_ok=True); base=out/"work"; base.mkdir(exist_ok=True)
  x=scan("modified",a.custom,base,out); y=scan("official",a.official,base,out)
+ dt_compare={"modified_count":x["device_tree"]["count"],"official_count":y["device_tree"]["count"],"matches":[]}
+ mx=x["device_tree"]["items"]; oy=y["device_tree"]["items"]
+ for a1 in mx:
+  candidates=[b1 for b1 in oy if set(a1.get("compatible",[])) & set(b1.get("compatible",[]))]
+  if not candidates and len(mx)==1 and len(oy)==1: candidates=oy
+  if candidates:
+   b1=candidates[0]; entry={"modified":a1,"official":b1}
+   if a1.get("dts") and b1.get("dts"):
+    dm=(out/"modified"/"device-tree"/a1["dts"]).read_text(errors="replace").splitlines()
+    do=(out/"official"/"device-tree"/b1["dts"]).read_text(errors="replace").splitlines()
+    diff=list(difflib.unified_diff(do,dm,fromfile="official "+b1["name"],tofile="modified "+a1["name"],n=3))
+    diffpath=out/"device-tree-"+a1["name"]+"-vs-"+b1["name"]+".diff"
+    diffpath.write_text("\n".join(diff)+"\n")
+    entry["dts_identical"]=dm==do
+    entry["diff_file"]=diffpath.name
+   dt_compare["matches"].append(entry)
+ (out/"device-tree-comparison.json").write_text(json.dumps(dt_compare,indent=2,sort_keys=True))
+
  elf_compare={}
  for path in sorted(set(x["elf"])|set(y["elf"])):
   left=x["elf"].get(path); right=y["elf"].get(path)
@@ -298,7 +357,7 @@ def main():
      if "wireless." in line or "txpower" in line:
       wifi_default_lines.append(f"{p.name}:{no}: {line.strip()}")
  (out/"wireless-default-settings.txt").write_text("\n".join(wifi_default_lines)+"\n")
- report += ["","## Radio source text scan",f"- Modified text matches: {len(radio_m)}; official text matches: {len(radio_o)}","- Full matches and unified differences are in radio-source-search.txt and radio-source-search-diff.txt; the excluded script is omitted.","","## Regulatory database comparison",f"- Regulatory database analysis: {regdb_compare}","- Country-specific EIRP, antenna-gain and frequency-rule differences are in regulatory-db-differences.tsv.","","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical imported kernel-symbol sets: {sum(1 for z in elf_compare.values() if z.get('imports_identical') is True)}",f"- Modules with identical .text sections: {sum(1 for z in elf_compare.values() if z.get('.text_identical') is True)}","- Per-section byte hashes and imported-symbol differences are included, separating code from symbol-table/metadata changes.","","## Wi-Fi-specific binary evidence"]
+ report += ["","## Embedded device-tree comparison",f"- DTBs extracted: modified={x["device_tree"]["count"]}, official={y["device_tree"]["count"]}",f"- Matched DTB comparisons: {len(dt_compare["matches"])}; details in device-tree-comparison.json and generated DTS diffs.","","## Radio source text scan",f"- Modified text matches: {len(radio_m)}; official text matches: {len(radio_o)}","- Full matches and unified differences are in radio-source-search.txt and radio-source-search-diff.txt; the excluded script is omitted.","","## Regulatory database comparison",f"- Regulatory database analysis: {regdb_compare}","- Country-specific EIRP, antenna-gain and frequency-rule differences are in regulatory-db-differences.tsv.","","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical imported kernel-symbol sets: {sum(1 for z in elf_compare.values() if z.get('imports_identical') is True)}",f"- Modules with identical .text sections: {sum(1 for z in elf_compare.values() if z.get('.text_identical') is True)}","- Per-section byte hashes and imported-symbol differences are included, separating code from symbol-table/metadata changes.","","## Wi-Fi-specific binary evidence"]
  for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
