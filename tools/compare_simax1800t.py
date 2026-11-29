@@ -37,7 +37,7 @@ def scan(label,image,base,out):
  d=out/label; d.mkdir(exist_ok=True)
  (d/"rootfs-file-hashes.json").write_text(json.dumps(manifest,indent=2,sort_keys=True))
  packages=[]
- for st in (root/"usr/lib/opkg/status",root/"var/lib/opkg/status",root/"usr/lib/apk/db/installed"):
+ for st in (root/"lib/apk/db/installed",root/"usr/lib/apk/db/installed",root/"usr/lib/opkg/status",root/"var/lib/opkg/status"):
   if st.exists():
    for block in re.split(r"\n\s*\n",st.read_text(errors="replace")):
     n=re.search(r"(?m)^"+("P:" if st.name=="installed" else "Package:\s*") + r"\s*(.+)$",block)
@@ -58,6 +58,20 @@ def scan(label,image,base,out):
   if CAL.search(q): cal.append((q,m["size"],m["sha256"],cmd(["file","-b",str(p)]).strip()))
  (d/"wifi-driver-firmware-regulatory.tsv").write_text("Path\tBytes\tSHA256\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in wifi))
  (d/"calibration-factory-metadata-only.tsv").write_text("Path\tBytes\tSHA256\tFileType\n"+"".join(f"{a}\t{b}\t{c}\t{z}\n" for a,b,c,z in cal))
+ # Preserve relevant Wi-Fi initialization scripts for direct review; redact MACs and secrets.
+ for rel in ["etc/hotplug.d/firmware/11-mt76-caldata","etc/hotplug.d/ieee80211/10_fix_wifi_mac","etc/board.d/01_leds","etc/board.d/02_network"]:
+  p=root/rel
+  if p.is_file():
+   txt=p.read_text(errors="replace")
+   txt=SECRET.sub(r"\\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
+   dest=d/(rel.replace("/","__")+".txt"); dest.write_text(txt)
+ uci_defaults=root/"etc/uci-defaults"
+ if uci_defaults.is_dir():
+  for p in sorted(uci_defaults.iterdir()):
+   if p.is_file() and p.stat().st_size<100000:
+    txt=p.read_text(errors="replace")
+    txt=SECRET.sub(r"\\1<REDACTED>",txt); txt=MAC.sub("<REDACTED-MAC>",txt)
+    (d/("uci-default__"+p.name+".txt")).write_text(txt)
  if k:
   ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
  return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"sha":digest(image),"bytes":Path(image).stat().st_size}
