@@ -53,6 +53,7 @@ jobs:
           test -n "$KERNEL"
           unsquashfs -s "$ROOT" > analysis/report/squashfs-info.txt
           sudo unsquashfs -d analysis/rootfs "$ROOT" > analysis/report/squashfs-extraction.log
+          sudo chown -R "$(id -u):$(id -g)" analysis/rootfs
 
           {
             echo "## Package inventory"
