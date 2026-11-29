@@ -48,7 +48,7 @@ def elf_inventory(root,out):
   evidence["imports_sha256"]=hashlib.sha256(json.dumps(imports).encode()).hexdigest()
   section_data={}
   raw=Path(p).read_bytes()
-  for line in evidence["sections"].splitlines():
+  for line in (dest/(key+".sections.txt")).read_text(errors="replace").splitlines():
    sm=re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)",line)
    if sm:
     index,name,stype,address,offset,size=sm.groups()
