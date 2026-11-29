@@ -18,7 +18,7 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools binwalk file xxd zstd python3
+          sudo apt-get install -y squashfs-tools binwalk file xxd zstd python3 device-tree-compiler u-boot-tools
 
       - name: Extract and analyze original image (report only)
         shell: bash
@@ -134,6 +134,30 @@ jobs:
             echo
             cat analysis/report/rootfs-summary.txt
           } > analysis/report/REPORT.md
+
+          # RF investigation: metadata/config references only; do not publish factory calibration payloads.
+          {
+            echo "## RF configuration references"
+            grep -RniE 'txpower|power.?limit|antenna|chainmask|country|regdomain|regulatory|channel|mt7915|mt76' analysis/rootfs/etc analysis/rootfs/lib analysis/rootfs/usr/lib 2>/dev/null | head -n 2500 || true
+            echo
+            echo "## Regulatory database metadata"
+            find analysis/rootfs -type f -iname '*regulatory*' -o -iname 'regulatory.db' | while read f; do stat "$f"; file "$f"; sha256sum "$f"; done || true
+            echo
+            echo "## Wireless firmware path inventory"
+            find analysis/rootfs/lib/firmware -type f 2>/dev/null | grep -Ei 'mt|mediatek|wifi|wlan' | sort || true
+            echo
+            echo "## FIT/container structure"
+            dumpimage -l "$KERNEL" 2>&1 || true
+            binwalk "$KERNEL" 2>&1 || true
+            echo
+            echo "## Board and radio identifier strings"
+            strings "$KERNEL" | grep -Ei 'compatible|model|mt7621|simax|sim,|mediatek|board|radio|wifi' | head -n 1200 || true
+            echo
+            echo "## RF-related file path inventory"
+            find analysis/rootfs/etc analysis/rootfs/lib analysis/rootfs/usr -type f 2>/dev/null | grep -Ei 'wireless|wifi|mt76|mac80211|regulatory|caldata|eeprom|factory|nvram' | sort || true
+            echo
+            echo "Factory/calibration payloads excluded; this is not guidance to exceed regional RF limits."
+          } > analysis/report/rf-investigation.txt
 
       - name: Upload report artifact
         uses: actions/upload-artifact@v4
