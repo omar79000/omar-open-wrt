@@ -90,6 +90,38 @@ jobs:
             find analysis/rootfs/etc analysis/rootfs/lib analysis/rootfs/usr -type f 2>/dev/null | grep -Ei 'wireless|wifi|mt76|kernel|firmware|regulatory' || true
           } > analysis/report/rootfs-summary.txt
 
+          # Expanded read-only inventory and structural analysis.
+          {
+            echo "## Package records (normalized)"
+            if [ -f analysis/rootfs/lib/apk/packages ]; then
+              awk -F: '/^P:/{p=$2}/^V:/{v=$2}/^A:/{a=$2}/^o:/{o=$2} /^$/ {if(p!="")print p "\t" v "\t" a "\t" o; p=v=a=o=""} END{if(p!="")print p "\t" v "\t" a "\t" o}' analysis/rootfs/lib/apk/packages
+            fi
+            echo
+            echo "## System configuration inventory (contents limited to non-secret configs)"
+            find analysis/rootfs/etc -maxdepth 3 -type f | sort
+            echo
+            echo "## Init/service inventory"
+            find analysis/rootfs/etc/init.d analysis/rootfs/etc/rc.d analysis/rootfs/usr/libexec -maxdepth 3 -type f 2>/dev/null | sort
+            echo
+            echo "## Executable and ELF inventory"
+            find analysis/rootfs/bin analysis/rootfs/sbin analysis/rootfs/usr/bin analysis/rootfs/usr/sbin analysis/rootfs/usr/lib -type f 2>/dev/null | while read f; do file "$f"; done | grep -E 'ELF|executable' | head -n 1500
+            echo
+            echo "## Kernel metadata and key strings"
+            file "$KERNEL"
+            strings "$KERNEL" | grep -Ei 'linux version|MIPS|mt7621|mediatek|mt76|wifi|wlan|80211|fit|fdt|openwrt' | head -n 500 || true
+            echo
+            echo "## Driver module metadata"
+            find analysis/rootfs/lib/modules -type f -name '*.ko' -exec file {} \; -exec sha256sum {} \; 2>/dev/null
+            echo
+            echo "## Wireless and device discovery scripts"
+            for f in analysis/rootfs/etc/hotplug.d/firmware/11-mt76-caldata analysis/rootfs/etc/hotplug.d/ieee80211/10_fix_wifi_mac analysis/rootfs/etc/hotplug.d/ieee80211/10-wifi-detect analysis/rootfs/lib/wifi/mac80211.uc analysis/rootfs/lib/netifd/wireless/mac80211.sh; do
+              if [ -f "$f" ]; then echo "--- $f"; sed -n '1,220p' "$f"; fi
+            done
+          } > analysis/report/deep-inventory.txt
+
+          # Build an index of all file paths and classify high-interest components without dumping calibration contents.
+          find analysis/rootfs -type f -printf '%P\\t%s\\n' | sort > analysis/report/rootfs-file-index.tsv
+          find analysis/rootfs -type f -iname '*cal*' -o -iname '*eeprom*' -o -iname '*factory*' -o -iname '*nvram*' | sort > analysis/report/calibration-paths.txt
           binwalk "$IMG" > analysis/report/binwalk.txt 2>&1 || true
           strings "$KERNEL" | grep -Ei 'mt76|mediatek|wifi|wlan|80211|firmware|regulatory' | head -n 400 > analysis/report/kernel-wireless-strings.txt || true
           {
