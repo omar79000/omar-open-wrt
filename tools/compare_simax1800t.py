@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+import argparse, hashlib, json, os, re, shutil, subprocess, tarfile
+from pathlib import Path
+WIFI=re.compile(r"(mt76|mediatek|mt7915|wireless|wifi|wlan|regulatory|cfg80211|mac80211|firmware)",re.I)
+CAL=re.compile(r"(eeprom|calib|factory|nvram|art|boarddata)",re.I)
+SECRET=re.compile(r'(?im)^(\s*option\s+(?:key|password|sae_password|wpa_psk|private_key)\s+).*$')
+MAC=re.compile(r'(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b')
+def cmd(a,check=False): return subprocess.run(a,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=check).stdout
+def digest(p):
+ h=hashlib.sha256()
+ with open(p,"rb") as f:
+  for b in iter(lambda:f.read(1048576),b""): h.update(b)
+ return h.hexdigest()
+def extract(src,dst):
+ dst.mkdir(parents=True,exist_ok=True)
+ with tarfile.open(src,"r:*") as tf:
+  for m in tf.getmembers():
+   t=(dst/m.name).resolve()
+   if t!=dst.resolve() and not str(t).startswith(str(dst.resolve())+os.sep): raise RuntimeError("Unsafe archive path: "+m.name)
+  tf.extractall(dst,filter="data")
+def find(root,name):
+ a=[p for p in root.rglob(name) if p.is_file()]
+ return a[0] if a else None
+def scan(label,image,base,out):
+ arc=base/label/"archive"; root=base/label/"rootfs"; extract(image,arc)
+ r=find(arc,"root"); k=find(arc,"kernel")
+ if not r: raise RuntimeError(label+": no root component in image archive")
+ (out/(label+"-components.tsv")).write_text("Path\tBytes\tSHA256\n"+"".join(f"{p.relative_to(arc)}\t{p.stat().st_size}\t{digest(p)}\n" for p in sorted(arc.rglob("*")) if p.is_file()))
+ (out/(label+"-squashfs.txt")).write_text(cmd(["unsquashfs","-s",str(r)]))
+ root.mkdir(parents=True,exist_ok=True); log=cmd(["unsquashfs","-no-progress","-d",str(root),str(r)])
+ (out/(label+"-extract.log")).write_text(log)
+ if not any(root.iterdir()): raise RuntimeError(label+": squashfs extraction failed")
+ manifest={}
+ for p in root.rglob("*"):
+  if p.is_file() and not p.is_symlink():
+   q=p.relative_to(root).as_posix(); manifest[q]={"size":p.stat().st_size,"sha256":digest(p)}
+ d=out/label; d.mkdir(exist_ok=True)
+ (d/"rootfs-file-hashes.json").write_text(json.dumps(manifest,indent=2,sort_keys=True))
+ packages=[]
+ for st in (root/"usr/lib/opkg/status",root/"var/lib/opkg/status",root/"usr/lib/apk/db/installed"):
+  if st.exists():
+   for block in re.split(r"\n\s*\n",st.read_text(errors="replace")):
+    n=re.search(r"(?m)^"+("P:" if st.name=="installed" else "Package:\s*") + r"\s*(.+)$",block)
+    v=re.search(r"(?m)^"+("V:" if st.name=="installed" else "Version:\s*") + r"\s*(.+)$",block)
+    if n: packages.append((n.group(1).strip(),v.group(1).strip() if v else ""))
+   break
+ (d/"packages.tsv").write_text("Package\tVersion\n"+"".join(f"{n}\t{v}\n" for n,v in sorted(packages)))
+ cfg=root/"etc/config/wireless"
+ if cfg.exists():
+  s=SECRET.sub(r"\1<REDACTED>",cfg.read_text(errors="replace")); s=MAC.sub("<REDACTED-MAC>",s)
+  (d/"wireless-config-redacted.txt").write_text(s)
+ rel=root/"etc/openwrt_release"
+ if rel.exists(): (d/"openwrt-release.txt").write_text(rel.read_text(errors="replace"))
+ wifi=[]; cal=[]
+ for q,m in sorted(manifest.items()):
+  p=root/q
+  if WIFI.search(q): wifi.append((q,m["size"],m["sha256"]))
+  if CAL.search(q): cal.append((q,m["size"],m["sha256"],cmd(["file","-b",str(p)]).strip()))
+ (d/"wifi-driver-firmware-regulatory.tsv").write_text("Path\tBytes\tSHA256\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in wifi))
+ (d/"calibration-factory-metadata-only.tsv").write_text("Path\tBytes\tSHA256\tFileType\n"+"".join(f"{a}\t{b}\t{c}\t{z}\n" for a,b,c,z in cal))
+ if k:
+  ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
+ return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"sha":digest(image),"bytes":Path(image).stat().st_size}
+def main():
+ ap=argparse.ArgumentParser(); ap.add_argument("--custom",required=True); ap.add_argument("--official",required=True); ap.add_argument("--out",required=True); a=ap.parse_args()
+ out=Path(a.out); out.mkdir(parents=True,exist_ok=True); base=out/"work"; base.mkdir(exist_ok=True)
+ x=scan("modified",a.custom,base,out); y=scan("official",a.official,base,out)
+ xm,ym=x["manifest"],y["manifest"]; kx,ky=set(xm),set(ym); changed=sorted(q for q in kx&ky if xm[q]["sha256"]!=ym[q]["sha256"]); ox,oy=sorted(kx-ky),sorted(ky-kx)
+ (out/"rootfs-changed-files.tsv").write_text("Path\tModifiedSHA256\tOfficialSHA256\tModifiedBytes\tOfficialBytes\n"+"".join(f"{q}\t{xm[q]['sha256']}\t{ym[q]['sha256']}\t{xm[q]['size']}\t{ym[q]['size']}\n" for q in changed))
+ (out/"rootfs-only-in-modified.txt").write_text("\n".join(ox)+"\n"); (out/"rootfs-only-in-official.txt").write_text("\n".join(oy)+"\n")
+ px,py=dict(x["packages"]),dict(y["packages"]); rows=["Status\tPackage\tModifiedVersion\tOfficialVersion"]
+ for n in sorted(set(px)|set(py)):
+  if n not in py: rows.append(f"ONLY_MODIFIED\t{n}\t{px[n]}\t")
+  elif n not in px: rows.append(f"ONLY_OFFICIAL\t{n}\t\t{py[n]}")
+  elif px[n]!=py[n]: rows.append(f"VERSION_DIFF\t{n}\t{px[n]}\t{py[n]}")
+ (out/"package-differences.tsv").write_text("\n".join(rows)+"\n")
+ sm={"modified_sha256":x["sha"],"official_sha256":y["sha"],"modified_bytes":x["bytes"],"official_bytes":y["bytes"],"modified_rootfs_files":len(kx),"official_rootfs_files":len(ky),"identical_common_files":len(kx&ky)-len(changed),"changed_common_files":len(changed),"only_modified":len(ox),"only_official":len(oy),"modified_packages":len(x["packages"]),"official_packages":len(y["packages"]),"package_differences":len(rows)-1,"modified_kernel":x["kernel"],"official_kernel":y["kernel"]}
+ (out/"summary.json").write_text(json.dumps(sm,indent=2))
+ report=["# SIMAX1800T: modified firmware vs official OpenWrt","","Exact repository binary compared with official OpenWrt 25.12.0 SIMAX1800T sysupgrade image.","Calibration/factory contents are not published; only path, size, file type and SHA-256 metadata are recorded.","","## Image identity",f"- Modified SHA-256: {x['sha']} ({x['bytes']} bytes)",f"- Official SHA-256: {y['sha']} ({y['bytes']} bytes)","","## Root filesystem",f"- Modified files: {len(kx)}; official files: {len(ky)}",f"- Identical common files: {len(kx&ky)-len(changed)}; changed common files: {len(changed)}",f"- Only modified: {len(ox)}; only official: {len(oy)}","","## Packages",f"- Modified: {len(x['packages'])}; official: {len(y['packages'])}; differences: {len(rows)-1}","","## Kernel",f"- Modified kernel: {x['kernel']}",f"- Official kernel: {y['kernel']}","","Evidence: rootfs-changed-files.tsv, package-differences.tsv, per-image Wi-Fi/driver/firmware/regulatory inventories, redacted wireless configs, calibration metadata-only inventories, kernel strings and component hashes.","","A binary/config difference alone does not prove higher real-world coverage or lawful transmit power. RF conclusions require controlled repeatable measurements and regulatory context."]
+ (out/"REPORT.md").write_text("\n".join(report)+"\n")
+ shutil.rmtree(base,ignore_errors=True); print((out/"REPORT.md").read_text())
+if __name__=="__main__": main()
