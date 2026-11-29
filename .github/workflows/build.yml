@@ -53,6 +53,13 @@ jobs:
 
           sudo unsquashfs -d rootfs "$FW_DIR/root"
 
+          # Install the Tecsmart Quick Setup backend supplied by this repository.
+          test -s files/usr/sbin/tecsmart-quicksetup-apply
+          sh -n files/usr/sbin/tecsmart-quicksetup-apply
+          sudo install -D -m 0755 files/usr/sbin/tecsmart-quicksetup-apply rootfs/usr/sbin/tecsmart-quicksetup-apply
+          test -x rootfs/usr/sbin/tecsmart-quicksetup-apply
+          echo "Tecsmart Quick Setup backend installed."
+
           test -d rootfs/etc/uci-defaults
           test -d rootfs/dev
 
