@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, gzip, hashlib, json, os, re, shutil, subprocess, tarfile
+import argparse, gzip, hashlib, json, os, re, shutil, struct, subprocess, tarfile
 from pathlib import Path
 WIFI=re.compile(r"(mt76|mediatek|mt7915|wireless|wifi|wlan|regulatory|cfg80211|mac80211|firmware)",re.I)
 CAL=re.compile(r"(eeprom|calib|factory|nvram|art|boarddata)",re.I)
@@ -61,6 +61,35 @@ def elf_inventory(root,out):
   evidence["section_data"]=section_data
   rows[rel]=evidence
  return rows
+def parse_regulatory_db(path):
+ data=Path(path).read_bytes()
+ if len(data)<20: return {"available":False,"error":"file too short"}
+ magic,version,country_ptr,ncountries,sig_ptr=struct.unpack_from(">IIIII",data,0)
+ if magic!=0x52474442: return {"available":False,"error":f"unexpected magic {magic:#x}"}
+ if country_ptr>=len(data) or sig_ptr+4>len(data): return {"available":False,"error":"invalid table pointer"}
+ siglen=struct.unpack_from(">I",data,sig_ptr)[0]
+ countries={}
+ for i in range(ncountries):
+  off=country_ptr+i*8
+  if off+8>len(data): raise ValueError("country table exceeds regulatory.db bounds")
+  alpha2=data[off:off+2].decode("ascii",errors="replace")
+  dfs=data[off+3]
+  collection=struct.unpack_from(">I",data,off+4)[0]
+  if collection+4>len(data): raise ValueError("invalid rule collection pointer")
+  count=struct.unpack_from(">I",data,collection)[0]
+  rules=[]
+  for j in range(count):
+   ptr=collection+4+j*4
+   if ptr+4>len(data): raise ValueError("truncated rule collection")
+   rule_off=struct.unpack_from(">I",data,ptr)[0]
+   if rule_off+12>len(data): raise ValueError("invalid regulatory rule pointer")
+   freq_off,power_off,flags=struct.unpack_from(">III",data,rule_off)
+   if freq_off+12>len(data) or power_off+8>len(data): raise ValueError("invalid frequency or power pointer")
+   start,end,maxbw=struct.unpack_from(">III",data,freq_off)
+   gain,eirp=struct.unpack_from(">II",data,power_off)
+   rules.append({"start_khz":start,"end_khz":end,"max_bw_khz":maxbw,"max_antenna_gain_cdbi":gain,"max_eirp_cdbm":eirp,"flags":flags})
+  countries[alpha2]={"dfs_region":dfs,"rules":sorted(rules,key=lambda z:(z["start_khz"],z["end_khz"],z["max_bw_khz"],z["flags"],z["max_eirp_cdbm"],z["max_antenna_gain_cdbi"]))}
+ return {"available":True,"version":version,"country_count":ncountries,"signature_length":siglen,"sha256":hashlib.sha256(data).hexdigest(),"countries":countries}
 def extract_kernel_config(kernel):
  data=Path(kernel).read_bytes()
  start=data.find(b"IKCFG_ST")
@@ -88,6 +117,12 @@ def scan(label,image,base,out):
    manifest[q]={"size":p.stat().st_size,"sha256":digest(p)}
  d=out/label; d.mkdir(exist_ok=True)
  (d/"rootfs-file-hashes.json").write_text(json.dumps(manifest,indent=2,sort_keys=True))
+ regdb_path=root/"lib/firmware/regulatory.db"
+ regulatory_db=None
+ if regdb_path.is_file():
+  shutil.copy2(regdb_path,d/"regulatory.db")
+  regulatory_db=parse_regulatory_db(regdb_path)
+  (d/"regulatory-db.json").write_text(json.dumps(regulatory_db,indent=2,sort_keys=True))
  kernel_config=extract_kernel_config(k) if k else None
  if kernel_config is not None:
   (d/"kernel-config.txt").write_text(kernel_config)
@@ -148,7 +183,7 @@ def scan(label,image,base,out):
   (d/"wireless-config-status.txt").write_text("No /etc/config/wireless is embedded; inspect first-boot defaults and runtime-generated configuration.\n")
  if k:
   ss=cmd(["strings",str(k)]); (d/"kernel-wireless-strings.txt").write_text("\n".join(x for x in ss.splitlines() if WIFI.search(x))[:100000])
- return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"kernel_config":kernel_config_meta,"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
+ return {"manifest":manifest,"packages":packages,"kernel":({"bytes":k.stat().st_size,"sha256":digest(k)} if k else None),"kernel_config":kernel_config_meta,"regulatory_db":regulatory_db,"elf":elf,"sha":digest(image),"bytes":Path(image).stat().st_size}
 def main():
  ap=argparse.ArgumentParser(); ap.add_argument("--custom",required=True); ap.add_argument("--official",required=True); ap.add_argument("--out",required=True); a=ap.parse_args()
  out=Path(a.out); out.mkdir(parents=True,exist_ok=True); base=out/"work"; base.mkdir(exist_ok=True)
@@ -195,6 +230,36 @@ def main():
   (out/"kernel-config-wireless-differences.tsv").write_text("Option\tModified\tOfficial\n"+"".join(f"{a}\t{b}\t{c}\n" for a,b,c in relevant))
   config_compare.update({"different_options":len(diffs),"wireless_relevant_differences":len(relevant),"modified_enabled_options_md5":x["kernel_config"]["enabled_options_md5"],"official_enabled_options_md5":y["kernel_config"]["enabled_options_md5"]})
  (out/"kernel-config-comparison.json").write_text(json.dumps(config_compare,indent=2,sort_keys=True))
+ regdb_compare={"modified_available":bool(x["regulatory_db"] and x["regulatory_db"].get("available")),"official_available":bool(y["regulatory_db"] and y["regulatory_db"].get("available"))}
+ regdb_rows=["Country\\tStatus\\tStartMHz\\tEndMHz\\tMaxBandwidthMHz\\tModifiedEIRPdBm\\tOfficialEIRPdBm\\tModifiedGainDbi\\tOfficialGainDbi\\tFlags"]
+ if regdb_compare["modified_available"] and regdb_compare["official_available"]:
+  rcx=x["regulatory_db"]["countries"]; rcy=y["regulatory_db"]["countries"]
+  changed_countries=[]; higher=lower=only_mod=only_off=0
+  for country in sorted(set(rcx)|set(rcy)):
+   mx=rcx.get(country); oy=rcy.get(country)
+   if not mx or not oy:
+    changed_countries.append(country)
+    regdb_rows.append(f"{country}\\t"+("ONLY_MODIFIED_COUNTRY" if mx else "ONLY_OFFICIAL_COUNTRY")+"\\t\\t\\t\\t\\t\\t\\t\\t")
+    continue
+   if mx["dfs_region"]!=oy["dfs_region"]: changed_countries.append(country)
+   def rule_map(c):
+    return {(z["start_khz"],z["end_khz"],z["max_bw_khz"],z["flags"]):(z["max_eirp_cdbm"],z["max_antenna_gain_cdbi"]) for z in c["rules"]}
+   rm,ro=rule_map(mx),rule_map(oy)
+   country_changed=mx["dfs_region"]!=oy["dfs_region"] or rm!=ro
+   if country_changed and country not in changed_countries: changed_countries.append(country)
+   for key in sorted(set(rm)|set(ro)):
+    a=rm.get(key); b=ro.get(key)
+    status="IDENTICAL"
+    if a is None: status="ONLY_OFFICIAL_RULE"; only_off+=1
+    elif b is None: status="ONLY_MODIFIED_RULE"; only_mod+=1
+    elif a[0]>b[0]: status="MODIFIED_HIGHER_EIRP"; higher+=1
+    elif a[0]<b[0]: status="MODIFIED_LOWER_EIRP"; lower+=1
+    elif a[1]!=b[1]: status="ANTENNA_GAIN_DIFF"
+    if status!="IDENTICAL":
+     regdb_rows.append(f"{country}\\t{status}\\t{key[0]/1000:g}\\t{key[1]/1000:g}\\t{key[2]/1000:g}\\t{a[0]/100 if a else ''}\\t{b[0]/100 if b else ''}\\t{a[1]/100 if a else ''}\\t{b[1]/100 if b else ''}\\t{key[3]}")
+  regdb_compare.update({"modified_version":x["regulatory_db"]["version"],"official_version":y["regulatory_db"]["version"],"modified_signature_length":x["regulatory_db"]["signature_length"],"official_signature_length":y["regulatory_db"]["signature_length"],"changed_countries":changed_countries,"modified_higher_eirp_rules":higher,"modified_lower_eirp_rules":lower,"only_modified_rules":only_mod,"only_official_rules":only_off})
+ (out/"regulatory-db-differences.tsv").write_text("\\n".join(regdb_rows)+"\\n")
+ (out/"regulatory-db-comparison.json").write_text(json.dumps(regdb_compare,indent=2,sort_keys=True))
  xm,ym=x["manifest"],y["manifest"]; kx,ky=set(xm),set(ym); changed=sorted(q for q in kx&ky if xm[q]["sha256"]!=ym[q]["sha256"]); ox,oy=sorted(kx-ky),sorted(ky-kx)
  (out/"rootfs-changed-files.tsv").write_text("Path\tModifiedSHA256\tOfficialSHA256\tModifiedBytes\tOfficialBytes\n"+"".join(f"{q}\t{xm[q]['sha256']}\t{ym[q]['sha256']}\t{xm[q]['size']}\t{ym[q]['size']}\n" for q in changed))
  (out/"rootfs-only-in-modified.txt").write_text("\n".join(ox)+"\n"); (out/"rootfs-only-in-official.txt").write_text("\n".join(oy)+"\n")
@@ -217,7 +282,7 @@ def main():
      if "wireless." in line or "txpower" in line:
       wifi_default_lines.append(f"{p.name}:{no}: {line.strip()}")
  (out/"wireless-default-settings.txt").write_text("\n".join(wifi_default_lines)+"\n")
- report += ["","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical imported kernel-symbol sets: {sum(1 for z in elf_compare.values() if z.get('imports_identical') is True)}",f"- Modules with identical .text sections: {sum(1 for z in elf_compare.values() if z.get('.text_identical') is True)}","- Per-section byte hashes and imported-symbol differences are included, separating code from symbol-table/metadata changes.","","## Wi-Fi-specific binary evidence"]
+ report += ["","## Regulatory database comparison",f"- Regulatory database analysis: {regdb_compare}","- Country-specific EIRP, antenna-gain and frequency-rule differences are in regulatory-db-differences.tsv.","","## Kernel configuration comparison",f"- Embedded kernel configuration available: modified={x['kernel_config']['available']}, official={y['kernel_config']['available']}",f"- Configuration comparison: {config_compare}","- If present, the complete embedded configs and focused Wi-Fi option differences are included in the artifact.","","## Kernel module ELF comparison",f"- Modules compared: {sum(1 for z in elf_compare.values() if z['present_modified'] and z['present_official'])}",f"- Modules with identical imported kernel-symbol sets: {sum(1 for z in elf_compare.values() if z.get('imports_identical') is True)}",f"- Modules with identical .text sections: {sum(1 for z in elf_compare.values() if z.get('.text_identical') is True)}","- Per-section byte hashes and imported-symbol differences are included, separating code from symbol-table/metadata changes.","","## Wi-Fi-specific binary evidence"]
  for q in ["lib/firmware/mediatek/mt7915_rom_patch.bin","lib/firmware/mediatek/mt7915_wa.bin","lib/firmware/mediatek/mt7915_wm.bin","lib/firmware/regulatory.db"]:
   if q in xm and q in ym:
    report.append(f"- {q}: SHA-256 "+("identical" if xm[q]["sha256"]==ym[q]["sha256"] else "DIFFERENT"))
