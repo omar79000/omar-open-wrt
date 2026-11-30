@@ -30,7 +30,7 @@ jobs:
           tar -xf "$FIRMWARE" -C work/archive
           ROOT="$(find work/archive -type f -name root -print -quit)"
           test -n "$ROOT"
-          unsquashfs -no-progress -d work/rootfs "$ROOT"
+          sudo unsquashfs -no-progress -d work/rootfs "$ROOT"
           BASE="work/rootfs"
           UI="$BASE/www/luci-static/resources/view/tecsmart-quicksetup"
           test -d "$UI"
