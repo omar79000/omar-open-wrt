@@ -1,0 +1,67 @@
+name: Extract original Tecsmart Quick Setup
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/extract-tecsmart.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SquashFS tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools file
+      - name: Extract firmware root filesystem and collect original Tecsmart files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/archive work/rootfs extracted
+          FIRMWARE="$(find . -maxdepth 2 -type f -name '*SIMAX1800T*FINAL*.bin' -print -quit)"
+          test -n "$FIRMWARE"
+          sha256sum "$FIRMWARE" | tee extracted/source-firmware.sha256
+          tar -xf "$FIRMWARE" -C work/archive
+          ROOT="$(find work/archive -type f -name root -print -quit)"
+          test -n "$ROOT"
+          unsquashfs -no-progress -d work/rootfs "$ROOT"
+          BASE="work/rootfs"
+          UI="$BASE/www/luci-static/resources/view/tecsmart-quicksetup"
+          test -d "$UI"
+          mkdir -p extracted/www/luci-static/resources/view
+          cp -a "$UI" extracted/www/luci-static/resources/view/
+          find "$BASE" -type f \\( -iname '*tecsmart*' -o -iname '*quicksetup*' \\) -print0 |
+            while IFS= read -r -d '' f; do
+              rel="${f#"$BASE"/}"
+              case "$rel" in
+                www/luci-static/resources/view/tecsmart-quicksetup/*) continue ;;
+              esac
+              mkdir -p "extracted/$(dirname "$rel")"
+              cp -a "$f" "extracted/$rel"
+            done
+          find extracted -type f -print0 | sort -z | xargs -0 sha256sum > extracted/SHA256SUMS
+          {
+            echo "# Tecsmart Quick Setup extraction"
+            echo
+            echo "Source firmware: $FIRMWARE"
+            echo
+            echo "Files copied from the original firmware root filesystem; no placeholders or rewrites."
+            echo
+            echo '## Extracted files'
+            find extracted -type f -printf '%P (%s bytes)\n' | sort
+            echo
+            echo '## Hashes'
+            cat extracted/SHA256SUMS
+          } > extracted/EXTRACTION-REPORT.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TECSMART-QUICKSETUP-ORIGINAL-SOURCES
+          path: extracted/
+          if-no-files-found: error
+          retention-days: 30
