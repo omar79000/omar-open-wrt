@@ -46,6 +46,25 @@ jobs:
               mkdir -p "extracted/$(dirname "$rel")"
               cp -a "$f" "extracted/$rel"
             done
+          # Preserve package-manager and release metadata needed for a truthful port.
+          mkdir -p extracted/firmware-metadata
+          for rel in \
+            lib/apk/db/installed \
+            usr/lib/apk/db/installed \
+            usr/lib/opkg/status \
+            etc/apk/world \
+            etc/openwrt_release \
+            etc/os-release; do
+            if [ -f "$BASE/$rel" ]; then
+              mkdir -p "extracted/firmware-metadata/$(dirname "$rel")"
+              cp -a "$BASE/$rel" "extracted/firmware-metadata/$rel"
+            fi
+          done
+          if [ -d "$BASE/lib/apk/packages" ]; then
+            mkdir -p extracted/firmware-metadata/lib/apk
+            cp -a "$BASE/lib/apk/packages" extracted/firmware-metadata/lib/apk/
+          fi
+          echo "Package-manager metadata copied where present; absence is recorded by the report."
           find extracted -type f -print0 | sort -z | xargs -0 sha256sum > extracted/SHA256SUMS
           {
             echo "# Tecsmart Quick Setup extraction"
