@@ -52,14 +52,16 @@ jobs:
           set -euo pipefail
 
           sudo unsquashfs -d rootfs "$FW_DIR/root"
-          # AL-PROF access policy: disable SSH and block firmware/config export only.
+          # Apply only the two requested changes:
+          # 1) remove the LuCI raw MTD partition download panel;
+          # 2) disable the SSH server. Keep normal backup/restore and firmware upgrade.
           sudo python3 - <<'PY'
           from pathlib import Path
+          import re
 
           root = Path("rootfs")
 
-          # Disable the SSH server only. Keep LuCI, HTTP, firmware update,
-          # configuration backup/restore, and all unrelated services intact.
+          # Disable Dropbear SSH server; do not alter other services or LuCI access.
           ssh_paths = [
               root / "etc/init.d/dropbear",
               root / "etc/init.d/sshd",
@@ -83,44 +85,57 @@ jobs:
                       path.unlink()
                       removed_ssh.append(str(path.relative_to(root)))
 
-          # Find the LuCI flash page and remove only the raw MTD partition
-          # dump/save panel. Do not alter backup/restore or sysupgrade panels.
+          # Locate the actual LuCI flash view by its MTD download handler and panel.
           candidates = []
           for path in root.rglob("flash.js"):
               source = path.read_text(encoding="utf-8", errors="ignore")
-              if "handleSysupgrade" in source and "const mtdblocks = [];" in source:
+              if all(marker in source for marker in (
+                  "handleBlock(", "Save mtdblock contents", "Download mtdblock",
+                  "handleSysupgrade(", "Flash new firmware image"
+              )):
                   candidates.append((path, source))
 
           if len(candidates) != 1:
               raise SystemExit(
-                  "ERROR: Expected one LuCI flash.js containing the MTD dump panel; "
+                  "ERROR: Expected exactly one LuCI flash.js with the MTD download panel; "
                   f"found {len(candidates)}."
               )
 
           flash_js, source = candidates[0]
-          mtd_start = source.find("const mtdblocks = [];")
-          firmware_marker = "Flash new firmware image"
-          firmware_pos = source.find(firmware_marker, mtd_start)
-          if mtd_start < 0 or firmware_pos < 0:
-              raise SystemExit("ERROR: Could not safely isolate the MTD dump panel.")
 
-          # Find the beginning of the firmware section's option declaration,
-          # preserving that section and everything after it.
-          option_start = source.rfind("o = s.option(", mtd_start, firmware_pos)
-          if option_start < 0:
-              raise SystemExit("ERROR: Could not locate firmware section boundary.")
+          # Remove only the MTD download handler.
+          handler_pattern = r"\\n\\thandleBlock\\([\\s\\S]*?\\n\\t\\},\\n\\n(?=\\thandleSysupgrade\\()"
+          patched, handler_count = re.subn(handler_pattern, "\\n\\t", source, count=1)
+          if handler_count != 1:
+              raise SystemExit("ERROR: Could not safely isolate the MTD download handler.")
 
-          patched = source[:mtd_start] + source[option_start:]
-          if "const mtdblocks = [];" in patched:
-              raise SystemExit("ERROR: MTD dump code remains after patch.")
-          if "handleSysupgrade" not in patched or firmware_marker not in patched:
-              raise SystemExit("ERROR: Firmware update section was not preserved.")
+          # Remove only the MTD selector/download panel in render().
+          panel_start = patched.find("\\n\\t\\tconst mtdblocks = [];")
+          firmware_start = patched.find("\\n\\t\\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Flash new firmware image')", panel_start)
+          if panel_start < 0 or firmware_start < 0:
+              raise SystemExit("ERROR: Could not safely isolate the MTD download panel.")
+
+          patched = patched[:panel_start] + patched[firmware_start:]
+
+          # Verify the requested panel is gone and unrelated functions remain.
+          if any(marker in patched for marker in (
+              "handleBlock(", "Save mtdblock contents", "Download mtdblock",
+              "const mtdblocks = [];"
+          )):
+              raise SystemExit("ERROR: MTD download UI code remains after patch.")
+          for marker in (
+              "handleBackup(", "handleRestore(", "handleSysupgrade(",
+              "Flash new firmware image", "Download backup", "Restore backup"
+          ):
+              if marker not in patched:
+                  raise SystemExit(f"ERROR: Required LuCI function/section was lost: {marker}")
 
           flash_js.write_text(patched, encoding="utf-8")
-          print("Removed only LuCI raw-MTD save/dump panel:", flash_js.relative_to(root))
-          print("LuCI backup/restore and firmware update sections were left unchanged.")
-          print("SSH server components removed:", ", ".join(removed_ssh) or "none found")
+          print("Removed LuCI raw MTD partition download panel:", flash_js.relative_to(root))
+          print("Verified: normal backup/restore and firmware upgrade remain.")
+          print("SSH server files removed:", ", ".join(removed_ssh) or "none found")
           PY
+
 
           test -d rootfs/etc/uci-defaults
           test -d rootfs/dev
