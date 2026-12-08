@@ -142,35 +142,71 @@ jobs:
           if removed_mtd == 0:
               raise SystemExit("ERROR: No MTD read/list ACL entries were removed; flash export restriction not verified.")
 
-          # Remove only the backup-download and MTD-dump panels from the LuCI flash page.
-          flash_candidates = [
-              p for p in root.rglob("flash.js")
-              if "handleBackup(ev)" in p.read_text(encoding="utf-8", errors="ignore")
-              and "handleBlock(hostname, ev)" in p.read_text(encoding="utf-8", errors="ignore")
-              and "handleSysupgrade(storage_size" in p.read_text(encoding="utf-8", errors="ignore")
-          ]
+          # Remove only the backup-download and MTD-dump panels from LuCI.
+          # Firmware builds may ship whitespace-formatted or minified flash.js,
+          # so identify the page by stable UI markers, not exact handler formatting.
+          flash_candidates = []
+          for p in root.rglob("flash.js"):
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              if all(marker in text for marker in (
+                  "handleSysupgrade", "Flash new firmware image",
+                  "Save mtdblock contents", "Download backup"
+              )):
+                  flash_candidates.append(p)
+
           if len(flash_candidates) != 1:
-              raise SystemExit("ERROR: Expected exactly one LuCI flash.js with backup, MTD and sysupgrade handlers.")
+              details = []
+              for p in root.rglob("flash.js"):
+                  text = p.read_text(encoding="utf-8", errors="ignore")
+                  details.append(
+                      f"{p.relative_to(root)}: "
+                      f"sysupgrade={'handleSysupgrade' in text}, "
+                      f"firmware={'Flash new firmware image' in text}, "
+                      f"mtd={'Save mtdblock contents' in text}, "
+                      f"backup={'Download backup' in text}"
+                  )
+              raise SystemExit(
+                  "ERROR: Expected exactly one LuCI flash page. "
+                  f"Found {len(flash_candidates)}. Candidates: {'; '.join(details) or 'none'}"
+              )
 
           flash_js = flash_candidates[0]
           source = flash_js.read_text(encoding="utf-8")
 
-          backup_start = source.find("\t\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Backup')")
-          restore_start = source.find("\n\n\t\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Restore')", backup_start)
-          if backup_start < 0 or restore_start < 0:
-              raise SystemExit("ERROR: Could not safely identify the LuCI backup-download panel.")
-          source = source[:backup_start] + source[restore_start + 2:]
+          backup_start = re.search(
+              r"\\bo\\s*=\\s*s\\.option\\(form\\.SectionValue,\\s*'actions',\\s*form\\.NamedSection,\\s*'actions',\\s*'actions',\\s*_\\('Backup'\\)",
+              source
+          )
+          if not backup_start:
+              raise SystemExit("ERROR: Could not locate the LuCI backup-download section.")
+          restore_start = re.search(
+              r"\\bo\\s*=\\s*s\\.option\\(form\\.SectionValue,\\s*'actions',\\s*form\\.NamedSection,\\s*'actions',\\s*'actions',\\s*_\\('Restore'\\)",
+              source[backup_start.end():]
+          )
+          if not restore_start:
+              raise SystemExit("ERROR: Could not locate the Restore section after Backup.")
+          restore_pos = backup_start.end() + restore_start.start()
+          source = source[:backup_start.start()] + source[restore_pos:]
 
-          mtd_start = source.find("\t\tconst mtdblocks = [];")
-          firmware_start = source.find("\n\n\t\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Flash new firmware image')", mtd_start)
-          if mtd_start < 0 or firmware_start < 0:
-              raise SystemExit("ERROR: Could not safely identify the LuCI MTD-dump panel.")
-          source = source[:mtd_start] + source[firmware_start + 2:]
+          mtd_start = source.find("const mtdblocks = [];")
+          if mtd_start < 0:
+              raise SystemExit("ERROR: Could not locate the LuCI MTD-dump section.")
+          firmware_start = re.search(
+              r"\\bo\\s*=\\s*s\\.option\\(form\\.SectionValue,\\s*'actions',\\s*form\\.NamedSection,\\s*'actions',\\s*'actions',\\s*_\\('Flash new firmware image'\\)",
+              source[mtd_start:]
+          )
+          if not firmware_start:
+              raise SystemExit("ERROR: Could not locate firmware-flashing section after MTD.")
+          firmware_pos = mtd_start + firmware_start.start()
+          source = source[:mtd_start] + source[firmware_pos:]
 
-          if "handleSysupgrade(storage_size" not in source or "Flash new firmware image" not in source:
+          if "handleSysupgrade" not in source or "Flash new firmware image" not in source:
               raise SystemExit("ERROR: Firmware upload/install panel was unexpectedly altered.")
           if "Upload archive..." not in source:
               raise SystemExit("ERROR: Restore/upload capability was unexpectedly removed.")
+
+          print("LuCI flash page patched:", flash_js.relative_to(root))
+          print("Backup-download and MTD-dump panels removed; firmware flashing and restore upload retained.")
 
           flash_js.write_text(source, encoding="utf-8")
 
