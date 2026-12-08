@@ -148,7 +148,28 @@ jobs:
               acl_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
           if not found_flash_acl:
-              raise SystemExit("ERROR: No LuCI flash ACL with raw MTD access was found.")
+              print("DIAGNOSTIC: ACL files inspected:")
+              for acl_path in acl_files:
+                  data = json.loads(acl_path.read_text(encoding="utf-8"))
+                  print("ACL:", acl_path.relative_to(root))
+                  for role_name, role in data.items():
+                      if not isinstance(role, dict):
+                          continue
+                      file_paths = []
+                      def collect_file_paths(node):
+                          if isinstance(node, dict):
+                              for key, value in node.items():
+                                  if key == "file" and isinstance(value, dict):
+                                      for mode, paths in value.items():
+                                          if isinstance(paths, dict):
+                                              file_paths.extend(str(p) for p in paths)
+                                  collect_file_paths(value)
+                          elif isinstance(node, list):
+                              for item in node:
+                                  collect_file_paths(item)
+                      collect_file_paths(role)
+                      print("  ROLE:", role_name, "KEYS:", sorted(role.keys()), "FILE_RULES:", file_paths[:80])
+              raise SystemExit("ERROR: No explicit /dev/mtd* ACL rule found. Diagnostic ACL structure printed above; no firmware produced.")
           if removed_backup == 0:
               raise SystemExit("ERROR: No backup-download permission was found in the flash ACL.")
           if removed_mtd == 0:
