@@ -57,7 +57,6 @@ jobs:
           # 2) disable the SSH server. Keep normal backup/restore and firmware upgrade.
           sudo python3 - <<'PY'
           from pathlib import Path
-          import re
 
           root = Path("rootfs")
 
@@ -103,11 +102,12 @@ jobs:
 
           flash_js, source = candidates[0]
 
-          # Remove only the MTD download handler.
-          handler_pattern = r"\n\thandleBlock\([\s\S]*?\n\t\},\n\n(?=\thandleSysupgrade\()"
-          patched, handler_count = re.subn(handler_pattern, "\n\t", source, count=1)
-          if handler_count != 1:
-              raise SystemExit("ERROR: Could not safely isolate the MTD download handler.")
+          # Remove only the MTD download handler using its neighboring method names.
+          handler_start = source.find("\\n\\thandleBlock(")
+          handler_end = source.find("\\n\\thandleSysupgrade(", handler_start)
+          if handler_start < 0 or handler_end < 0:
+              raise SystemExit("ERROR: Could not safely locate the MTD download handler boundaries.")
+          patched = source[:handler_start] + "\\n" + source[handler_end:]
 
           # Remove only the MTD selector/download panel in render().
           panel_start = patched.find("\n\t\tconst mtdblocks = [];")
