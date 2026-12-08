@@ -198,10 +198,9 @@ jobs:
           )
 
           new = (
-              "يمكنك استخدام هذه الإضافة الخاصة باليحيوي للتجارة "
-              "ومستلزمات الشبكات لبرمجة الراوتر خلال ثواني فقط"
+              "يمكنك استخدام هذه الإضافة الخاصة بـ AL-PROF OPENWRT "
+              "لبرمجة الراوتر خلال ثواني فقط"
           )
-
           if old not in s:
               raise SystemExit(
                   "ERROR: Original Quick Setup text not found"
