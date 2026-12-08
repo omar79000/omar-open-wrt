@@ -131,7 +131,7 @@ jobs:
                   del read_file_exec["/sbin/sysupgrade --list-backup"]
                   removed_backup_list += 1
 
-              acl_path.write_text(json.dumps(data, indent=2) + "\\n", encoding="utf-8")
+              acl_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
           if len(flash_roles) != 1:
               raise SystemExit(f"ERROR: Expected exactly one luci-mod-system-flash ACL role; found {len(flash_roles)}.")
