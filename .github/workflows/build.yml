@@ -1,5 +1,5 @@
 
-name: Build AL-YAHYAWI SIMAX1800T
+name: Build AL-PROF OPENWRT SIMAX1800T
 
 on:
   workflow_dispatch:
@@ -59,19 +59,19 @@ jobs:
           # Branded login banner
           sudo tee rootfs/etc/banner >/dev/null <<'BANNER'
           =======================================================
-            اليحيوي للتجارة ومستلزمات الشبكات
-            AL-YAHYAWI-OPENWRT
+            AL-PROF OPENWRT
+            AL-PROF-OPENWRT
           =======================================================
           BANNER
 
           # First-boot AP configuration
           sudo tee rootfs/etc/uci-defaults/99-vikoomlink-dumb-ap >/dev/null <<'DEFAULTS'
           #!/bin/sh
-          # AL-YAHYAWI SIMAX1800T - merged AP defaults
+          # AL-PROF OPENWRT SIMAX1800T - merged AP defaults
 
           # Branding
-          uci set system.@system[0].hostname='AL-YAHYAWI-OPENWRT'
-          uci set system.@system[0].description='اليحيوي للتجارة ومستلزمات الشبكات'
+          uci set system.@system[0].hostname='AL-PROF-OPENWRT'
+          uci set system.@system[0].description='AL-PROF OPENWRT'
 
           # Stop and disable services from original AP script
           for service in firewall dnsmasq log odhcpd; do
@@ -112,10 +112,10 @@ jobs:
             uci set watchcat.cfg01e014.mode='periodic_reboot'
             uci set watchcat.cfg01e014.period='24h'
           elif [ -x /etc/init.d/watchcat ]; then
-            uci -q delete watchcat.al_yahyawi
-            uci set watchcat.al_yahyawi='watchcat'
-            uci set watchcat.al_yahyawi.mode='periodic_reboot'
-            uci set watchcat.al_yahyawi.period='24h'
+            uci -q delete watchcat.al_prof_openwrt
+            uci set watchcat.al_prof_openwrt='watchcat'
+            uci set watchcat.al_prof_openwrt.mode='periodic_reboot'
+            uci set watchcat.al_prof_openwrt.period='24h'
           fi
 
           # 2.4 GHz: branded settings plus original AP options
@@ -128,7 +128,7 @@ jobs:
           uci set wireless.radio0.cell_density='0'
 
           uci -q delete wireless.default_radio0.disabled
-          uci set wireless.default_radio0.ssid='AL-YAHYAWI2.4G'
+          uci set wireless.default_radio0.ssid='AL-PROF OPENWRT 2.4G'
           uci set wireless.default_radio0.isolate='1'
           uci set wireless.default_radio0.beacon_int='50'
           uci set wireless.default_radio0.dtim_period='1'
@@ -144,7 +144,7 @@ jobs:
           uci set wireless.radio1.cell_density='0'
 
           uci -q delete wireless.default_radio1.disabled
-          uci set wireless.default_radio1.ssid='AL-YAHYAWI5G'
+          uci set wireless.default_radio1.ssid='AL-PROF OPENWRT 5G'
           uci set wireless.default_radio1.isolate='1'
           uci set wireless.default_radio1.beacon_int='100'
           uci set wireless.default_radio1.dtim_period='2'
@@ -159,7 +159,7 @@ jobs:
 
           # LuCI model name branding
           if [ -f /www/luci-static/resources/view/status/include/10_system.js ]; then
-            sed -i "s/boardinfo\.model/'AL-YAHYAWI-OPENWRT '/g" \
+            sed -i "s/boardinfo\.model/'AL-PROF OPENWRT '/g" \
               /www/luci-static/resources/view/status/include/10_system.js
           fi
 
@@ -171,7 +171,7 @@ jobs:
           uci commit firewall
           uci commit watchcat 2>/dev/null
 
-          echo "AL-YAHYAWI SIMAX1800T AP defaults applied."
+          echo "AL-PROF OPENWRT SIMAX1800T AP defaults applied."
           exit 0
           DEFAULTS
 
@@ -235,11 +235,11 @@ jobs:
 
           tar --format=ustar --sort=name --mtime='@0' \
             --owner=0 --group=0 --numeric-owner \
-            -cf output/SIMAX1800T-AL-YAHYAWI-sysupgrade.bin \
+            -cf output/SIMAX1800T-AL-PROF-OPENWRT-sysupgrade.bin \
             -C work sysupgrade-sim_simax1800t
 
           # Verify required archive components
-          tar -tf output/SIMAX1800T-AL-YAHYAWI-sysupgrade.bin \
+          tar -tf output/SIMAX1800T-AL-PROF-OPENWRT-sysupgrade.bin \
             | tee output/archive-list.txt
 
           grep -Fx \
@@ -259,20 +259,20 @@ jobs:
 
           # Verify packaged root filesystem
           tar -xOf \
-            output/SIMAX1800T-AL-YAHYAWI-sysupgrade.bin \
+            output/SIMAX1800T-AL-PROF-OPENWRT-sysupgrade.bin \
             sysupgrade-sim_simax1800t/root \
             > output/root-check.squashfs
 
           sudo unsquashfs -s output/root-check.squashfs
 
           echo "Candidate SHA-256:"
-          sha256sum output/SIMAX1800T-AL-YAHYAWI-sysupgrade.bin
+          sha256sum output/SIMAX1800T-AL-PROF-OPENWRT-sysupgrade.bin
 
           echo "Candidate created; hardware flashing is not yet validated."
 
       - name: Upload candidate firmware
         uses: actions/upload-artifact@v4
         with:
-          name: SIMAX1800T-AL-YAHYAWI-candidate
-          path: output/SIMAX1800T-AL-YAHYAWI-sysupgrade.bin
+          name: SIMAX1800T-AL-PROF-OPENWRT-candidate
+          path: output/SIMAX1800T-AL-PROF-OPENWRT-sysupgrade.bin
           if-no-files-found: error
