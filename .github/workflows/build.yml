@@ -92,44 +92,67 @@ jobs:
           removed_backup = 0
           removed_download = 0
           removed_mtd = 0
+          found_flash_acl = False
 
-          def scrub(node):
-              global removed_backup, removed_download, removed_mtd
+          def remove_mtd_rules(node):
+              global removed_mtd
               if isinstance(node, dict):
                   for key, value in list(node.items()):
-                      if key == "cgi-io" and isinstance(value, dict):
-                          for mode, actions in list(value.items()):
-                              if isinstance(actions, list):
-                                  kept = []
-                                  for action in actions:
-                                      if action == "backup":
-                                          removed_backup += 1
-                                      elif action == "download":
-                                          removed_download += 1
-                                      else:
-                                          kept.append(action)
-                                  value[mode] = kept
-                      elif key == "file" and isinstance(value, dict):
+                      if key == "file" and isinstance(value, dict):
                           for mode, paths in list(value.items()):
                               if isinstance(paths, dict):
                                   for path in list(paths):
                                       if path.startswith("/dev/mtd"):
                                           del paths[path]
                                           removed_mtd += 1
-                      scrub(value)
+                      remove_mtd_rules(value)
               elif isinstance(node, list):
                   for item in node:
-                      scrub(item)
+                      remove_mtd_rules(item)
+
+          def has_mtd_rule(node):
+              if isinstance(node, dict):
+                  for key, value in node.items():
+                      if key == "file" and isinstance(value, dict):
+                          for paths in value.values():
+                              if isinstance(paths, dict) and any(path.startswith("/dev/mtd") for path in paths):
+                                  return True
+                      if has_mtd_rule(value):
+                          return True
+              elif isinstance(node, list):
+                  return any(has_mtd_rule(item) for item in node)
+              return False
 
           for acl_path in acl_files:
               data = json.loads(acl_path.read_text(encoding="utf-8"))
-              scrub(data)
+              for role in data.values():
+                  if not isinstance(role, dict) or not has_mtd_rule(role):
+                      continue
+
+                  found_flash_acl = True
+                  for mode in ("read", "write"):
+                      cgi = role.get(mode, {}).get("cgi-io", [])
+                      if isinstance(cgi, list):
+                          kept = []
+                          for action in cgi:
+                              if action == "backup":
+                                  removed_backup += 1
+                              elif action == "download":
+                                  removed_download += 1
+                              else:
+                                  kept.append(action)
+                          role[mode]["cgi-io"] = kept
+
+                  remove_mtd_rules(role)
+
               acl_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
+          if not found_flash_acl:
+              raise SystemExit("ERROR: No LuCI flash ACL with raw MTD access was found.")
           if removed_backup == 0:
-              raise SystemExit("ERROR: No LuCI backup-download ACL was found; export restriction not verified.")
+              raise SystemExit("ERROR: No backup-download permission was found in the flash ACL.")
           if removed_mtd == 0:
-              raise SystemExit("ERROR: No raw MTD read ACL was found; flash-partition restriction not verified.")
+              raise SystemExit("ERROR: No raw MTD read ACL was removed; flash-partition restriction not verified.")
 
           # Remove only the backup-download and MTD-dump panels from the LuCI flash page.
           flash_candidates = [
