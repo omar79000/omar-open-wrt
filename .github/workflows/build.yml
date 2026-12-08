@@ -52,6 +52,123 @@ jobs:
           set -euo pipefail
 
           sudo unsquashfs -d rootfs "$FW_DIR/root"
+          # AL-PROF access policy: disable SSH and block firmware/config export only.
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path("rootfs")
+
+          # Remove SSH server entry points while leaving the LuCI web server intact.
+          ssh_paths = [
+              root / "etc/init.d/dropbear",
+              root / "etc/init.d/sshd",
+              root / "usr/sbin/dropbear",
+              root / "usr/sbin/dropbearmulti",
+              root / "usr/sbin/sshd",
+              root / "etc/config/dropbear",
+          ]
+          removed_ssh = []
+          for path in ssh_paths:
+              if path.exists() or path.is_symlink():
+                  path.unlink()
+                  removed_ssh.append(str(path.relative_to(root)))
+
+          rc_dir = root / "etc/rc.d"
+          if rc_dir.is_dir():
+              for path in rc_dir.iterdir():
+                  if path.is_symlink() and any(tag in path.name.lower() for tag in ("dropbear", "sshd")):
+                      path.unlink()
+                      removed_ssh.append(str(path.relative_to(root)))
+
+          if not removed_ssh:
+              raise SystemExit("ERROR: No SSH server files found; refusing to claim SSH is disabled.")
+
+          # Revoke LuCI/RPC permissions for backup downloads and raw MTD reads.
+          acl_files = list((root / "usr/share/rpcd/acl.d").glob("*.json"))
+          if not acl_files:
+              raise SystemExit("ERROR: rpcd ACL directory not found; cannot enforce export restrictions.")
+
+          removed_backup = 0
+          removed_download = 0
+          removed_mtd = 0
+
+          def scrub(node):
+              global removed_backup, removed_download, removed_mtd
+              if isinstance(node, dict):
+                  for key, value in list(node.items()):
+                      if key == "cgi-io" and isinstance(value, dict):
+                          for mode, actions in list(value.items()):
+                              if isinstance(actions, list):
+                                  kept = []
+                                  for action in actions:
+                                      if action == "backup":
+                                          removed_backup += 1
+                                      elif action == "download":
+                                          removed_download += 1
+                                      else:
+                                          kept.append(action)
+                                  value[mode] = kept
+                      elif key == "file" and isinstance(value, dict):
+                          for mode, paths in list(value.items()):
+                              if isinstance(paths, dict):
+                                  for path in list(paths):
+                                      if path.startswith("/dev/mtd"):
+                                          del paths[path]
+                                          removed_mtd += 1
+                      scrub(value)
+              elif isinstance(node, list):
+                  for item in node:
+                      scrub(item)
+
+          for acl_path in acl_files:
+              data = json.loads(acl_path.read_text(encoding="utf-8"))
+              scrub(data)
+              acl_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+          if removed_backup == 0:
+              raise SystemExit("ERROR: No LuCI backup-download ACL was found; export restriction not verified.")
+          if removed_mtd == 0:
+              raise SystemExit("ERROR: No raw MTD read ACL was found; flash-partition restriction not verified.")
+
+          # Remove only the backup-download and MTD-dump panels from the LuCI flash page.
+          flash_candidates = [
+              p for p in root.rglob("flash.js")
+              if "handleBackup(ev)" in p.read_text(encoding="utf-8", errors="ignore")
+              and "handleBlock(hostname, ev)" in p.read_text(encoding="utf-8", errors="ignore")
+              and "handleSysupgrade(storage_size" in p.read_text(encoding="utf-8", errors="ignore")
+          ]
+          if len(flash_candidates) != 1:
+              raise SystemExit("ERROR: Expected exactly one LuCI flash.js with backup, MTD and sysupgrade handlers.")
+
+          flash_js = flash_candidates[0]
+          source = flash_js.read_text(encoding="utf-8")
+
+          backup_start = source.find("\t\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Backup')")
+          restore_start = source.find("\n\n\t\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Restore')", backup_start)
+          if backup_start < 0 or restore_start < 0:
+              raise SystemExit("ERROR: Could not safely identify the LuCI backup-download panel.")
+          source = source[:backup_start] + source[restore_start + 2:]
+
+          mtd_start = source.find("\t\tconst mtdblocks = [];")
+          firmware_start = source.find("\n\n\t\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Flash new firmware image')", mtd_start)
+          if mtd_start < 0 or firmware_start < 0:
+              raise SystemExit("ERROR: Could not safely identify the LuCI MTD-dump panel.")
+          source = source[:mtd_start] + source[firmware_start + 2:]
+
+          if "handleSysupgrade(storage_size" not in source or "Flash new firmware image" not in source:
+              raise SystemExit("ERROR: Firmware upload/install panel was unexpectedly altered.")
+          if "Upload archive..." not in source:
+              raise SystemExit("ERROR: Restore/upload capability was unexpectedly removed.")
+
+          flash_js.write_text(source, encoding="utf-8")
+
+          print("SSH server disabled:", ", ".join(removed_ssh))
+          print("Backup download ACL entries removed:", removed_backup)
+          print("Generic download ACL entries removed:", removed_download)
+          print("Raw MTD read ACL entries removed:", removed_mtd)
+          print("LuCI backup-download and MTD-dump panels removed; firmware flashing and restore upload retained.")
+          PY
 
           test -d rootfs/etc/uci-defaults
           test -d rootfs/dev
