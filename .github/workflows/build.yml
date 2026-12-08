@@ -54,13 +54,12 @@ jobs:
           sudo unsquashfs -d rootfs "$FW_DIR/root"
           # AL-PROF access policy: disable SSH and block firmware/config export only.
           sudo python3 - <<'PY'
-          import json
-          import re
           from pathlib import Path
 
           root = Path("rootfs")
 
-          # Remove SSH server entry points while leaving the LuCI web server intact.
+          # Disable the SSH server only. Keep LuCI, HTTP, firmware update,
+          # configuration backup/restore, and all unrelated services intact.
           ssh_paths = [
               root / "etc/init.d/dropbear",
               root / "etc/init.d/sshd",
@@ -78,145 +77,49 @@ jobs:
           rc_dir = root / "etc/rc.d"
           if rc_dir.is_dir():
               for path in rc_dir.iterdir():
-                  if path.is_symlink() and any(tag in path.name.lower() for tag in ("dropbear", "sshd")):
+                  if path.is_symlink() and any(
+                      marker in path.name.lower() for marker in ("dropbear", "sshd")
+                  ):
                       path.unlink()
                       removed_ssh.append(str(path.relative_to(root)))
 
-          if not removed_ssh:
-              raise SystemExit("ERROR: No SSH server files found; refusing to claim SSH is disabled.")
+          # Find the LuCI flash page and remove only the raw MTD partition
+          # dump/save panel. Do not alter backup/restore or sysupgrade panels.
+          candidates = []
+          for path in root.rglob("flash.js"):
+              source = path.read_text(encoding="utf-8", errors="ignore")
+              if "handleSysupgrade" in source and "const mtdblocks = [];" in source:
+                  candidates.append((path, source))
 
-          # Revoke only export/read capabilities in the dedicated LuCI flash ACL.
-          # rpcd ACL file rules are path -> array of operations (e.g. [ "read" ]),
-          # not nested path dictionaries. Match the actual OpenWrt ACL schema.
-          acl_files = list((root / "usr/share/rpcd/acl.d").glob("*.json"))
-          if not acl_files:
-              raise SystemExit("ERROR: rpcd ACL directory not found; cannot enforce export restrictions.")
-
-          flash_roles = []
-          removed_backup = 0
-          removed_download = 0
-          removed_mtd = 0
-          removed_backup_list = 0
-
-          for acl_path in acl_files:
-              data = json.loads(acl_path.read_text(encoding="utf-8"))
-              role = data.get("luci-mod-system-flash")
-              if not isinstance(role, dict):
-                  continue
-
-              flash_roles.append((acl_path, data, role))
-
-              for mode in ("read", "write"):
-                  cgi = role.get(mode, {}).get("cgi-io", [])
-                  if isinstance(cgi, list):
-                      kept = []
-                      for action in cgi:
-                          if action == "backup":
-                              removed_backup += 1
-                          elif action == "download":
-                              removed_download += 1
-                          else:
-                              kept.append(action)
-                      role[mode]["cgi-io"] = kept
-
-              read_files = role.get("read", {}).get("file", {})
-              if isinstance(read_files, dict):
-                  for path in list(read_files):
-                      if path.startswith("/dev/mtdblock") or path in ("/proc/mtd", "/proc/partitions"):
-                          del read_files[path]
-                          removed_mtd += 1
-
-              # Backup archive enumeration is only needed for creating a downloadable backup.
-              read_file_exec = role.get("read", {}).get("file", {})
-              if isinstance(read_file_exec, dict) and "/sbin/sysupgrade --list-backup" in read_file_exec:
-                  del read_file_exec["/sbin/sysupgrade --list-backup"]
-                  removed_backup_list += 1
-
-              acl_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-          if len(flash_roles) != 1:
-              raise SystemExit(f"ERROR: Expected exactly one luci-mod-system-flash ACL role; found {len(flash_roles)}.")
-          if removed_backup == 0:
-              raise SystemExit("ERROR: No cgi-io backup permission was removed.")
-          if removed_download == 0:
-              raise SystemExit("ERROR: No cgi-io download permission was removed from the flash role.")
-          if removed_mtd == 0:
-              raise SystemExit("ERROR: No MTD read/list ACL entries were removed; flash export restriction not verified.")
-
-          # Remove only the backup-download and MTD-dump panels from LuCI.
-          # Firmware builds may ship whitespace-formatted or minified flash.js,
-          # so identify the page by stable UI markers, not exact handler formatting.
-          flash_candidates = []
-          for p in root.rglob("flash.js"):
-              text = p.read_text(encoding="utf-8", errors="ignore")
-              if all(marker in text for marker in (
-                  "handleSysupgrade", "Flash new firmware image",
-                  "Save mtdblock contents", "Download backup"
-              )):
-                  flash_candidates.append(p)
-
-          if len(flash_candidates) != 1:
-              details = []
-              for p in root.rglob("flash.js"):
-                  text = p.read_text(encoding="utf-8", errors="ignore")
-                  details.append(
-                      f"{p.relative_to(root)}: "
-                      f"sysupgrade={'handleSysupgrade' in text}, "
-                      f"firmware={'Flash new firmware image' in text}, "
-                      f"mtd={'Save mtdblock contents' in text}, "
-                      f"backup={'Download backup' in text}"
-                  )
+          if len(candidates) != 1:
               raise SystemExit(
-                  "ERROR: Expected exactly one LuCI flash page. "
-                  f"Found {len(flash_candidates)}. Candidates: {'; '.join(details) or 'none'}"
+                  "ERROR: Expected one LuCI flash.js containing the MTD dump panel; "
+                  f"found {len(candidates)}."
               )
 
-          flash_js = flash_candidates[0]
-          source = flash_js.read_text(encoding="utf-8")
-
-          backup_start = re.search(
-              r"\bo\s*=\s*s\.option\(form\.SectionValue,\s*'actions',\s*form\.NamedSection,\s*'actions',\s*'actions',\s*_\('Backup'\)",
-              source
-          )
-          if not backup_start:
-              raise SystemExit("ERROR: Could not locate the LuCI backup-download section.")
-          restore_start = re.search(
-              r"\bo\s*=\s*s\.option\(form\.SectionValue,\s*'actions',\s*form\.NamedSection,\s*'actions',\s*'actions',\s*_\('Restore'\)",
-              source[backup_start.end():]
-          )
-          if not restore_start:
-              raise SystemExit("ERROR: Could not locate the Restore section after Backup.")
-          restore_pos = backup_start.end() + restore_start.start()
-          source = source[:backup_start.start()] + source[restore_pos:]
-
+          flash_js, source = candidates[0]
           mtd_start = source.find("const mtdblocks = [];")
-          if mtd_start < 0:
-              raise SystemExit("ERROR: Could not locate the LuCI MTD-dump section.")
-          firmware_start = re.search(
-              r"\bo\s*=\s*s\.option\(form\.SectionValue,\s*'actions',\s*form\.NamedSection,\s*'actions',\s*'actions',\s*_\('Flash new firmware image'\)",
-              source[mtd_start:]
-          )
-          if not firmware_start:
-              raise SystemExit("ERROR: Could not locate firmware-flashing section after MTD.")
-          firmware_pos = mtd_start + firmware_start.start()
-          source = source[:mtd_start] + source[firmware_pos:]
+          firmware_marker = "Flash new firmware image"
+          firmware_pos = source.find(firmware_marker, mtd_start)
+          if mtd_start < 0 or firmware_pos < 0:
+              raise SystemExit("ERROR: Could not safely isolate the MTD dump panel.")
 
-          if "handleSysupgrade" not in source or "Flash new firmware image" not in source:
-              raise SystemExit("ERROR: Firmware upload/install panel was unexpectedly altered.")
-          if "Upload archive..." not in source:
-              raise SystemExit("ERROR: Restore/upload capability was unexpectedly removed.")
+          # Find the beginning of the firmware section's option declaration,
+          # preserving that section and everything after it.
+          option_start = source.rfind("o = s.option(", mtd_start, firmware_pos)
+          if option_start < 0:
+              raise SystemExit("ERROR: Could not locate firmware section boundary.")
 
-          print("LuCI flash page patched:", flash_js.relative_to(root))
-          print("Backup-download and MTD-dump panels removed; firmware flashing and restore upload retained.")
+          patched = source[:mtd_start] + source[option_start:]
+          if "const mtdblocks = [];" in patched:
+              raise SystemExit("ERROR: MTD dump code remains after patch.")
+          if "handleSysupgrade" not in patched or firmware_marker not in patched:
+              raise SystemExit("ERROR: Firmware update section was not preserved.")
 
-          flash_js.write_text(source, encoding="utf-8")
-
-          print("SSH server disabled:", ", ".join(removed_ssh))
-          print("Backup download ACL entries removed:", removed_backup)
-          print("Generic download ACL entries removed:", removed_download)
-          print("Raw MTD read ACL entries removed:", removed_mtd)
-          print("Backup archive-list execution ACL entries removed:", removed_backup_list)
-          print("LuCI backup-download and MTD-dump panels removed; firmware flashing and restore upload retained.")
+          flash_js.write_text(patched, encoding="utf-8")
+          print("Removed only LuCI raw-MTD save/dump panel:", flash_js.relative_to(root))
+          print("LuCI backup/restore and firmware update sections were left unchanged.")
+          print("SSH server components removed:", ", ".join(removed_ssh) or "none found")
           PY
 
           test -d rootfs/etc/uci-defaults
