@@ -175,13 +175,13 @@ jobs:
           source = flash_js.read_text(encoding="utf-8")
 
           backup_start = re.search(
-              r"\\bo\\s*=\\s*s\\.option\\(form\\.SectionValue,\\s*'actions',\\s*form\\.NamedSection,\\s*'actions',\\s*'actions',\\s*_\\('Backup'\\)",
+              r"\bo\s*=\s*s\.option\(form\.SectionValue,\s*'actions',\s*form\.NamedSection,\s*'actions',\s*'actions',\s*_\('Backup'\)",
               source
           )
           if not backup_start:
               raise SystemExit("ERROR: Could not locate the LuCI backup-download section.")
           restore_start = re.search(
-              r"\\bo\\s*=\\s*s\\.option\\(form\\.SectionValue,\\s*'actions',\\s*form\\.NamedSection,\\s*'actions',\\s*'actions',\\s*_\\('Restore'\\)",
+              r"\bo\s*=\s*s\.option\(form\.SectionValue,\s*'actions',\s*form\.NamedSection,\s*'actions',\s*'actions',\s*_\('Restore'\)",
               source[backup_start.end():]
           )
           if not restore_start:
@@ -193,7 +193,7 @@ jobs:
           if mtd_start < 0:
               raise SystemExit("ERROR: Could not locate the LuCI MTD-dump section.")
           firmware_start = re.search(
-              r"\\bo\\s*=\\s*s\\.option\\(form\\.SectionValue,\\s*'actions',\\s*form\\.NamedSection,\\s*'actions',\\s*'actions',\\s*_\\('Flash new firmware image'\\)",
+              r"\bo\s*=\s*s\.option\(form\.SectionValue,\s*'actions',\s*form\.NamedSection,\s*'actions',\s*'actions',\s*_\('Flash new firmware image'\)",
               source[mtd_start:]
           )
           if not firmware_start:
