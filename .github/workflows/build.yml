@@ -55,6 +55,7 @@ jobs:
           # AL-PROF access policy: disable SSH and block firmware/config export only.
           sudo python3 - <<'PY'
           import json
+          import re
           from pathlib import Path
 
           root = Path("rootfs")
