@@ -103,11 +103,11 @@ jobs:
           flash_js, source = candidates[0]
 
           # Remove only the MTD download handler using its neighboring method names.
-          handler_start = source.find("\\n\\thandleBlock(")
-          handler_end = source.find("\\n\\thandleSysupgrade(", handler_start)
+          handler_start = source.find("\n\thandleBlock(")
+          handler_end = source.find("\n\thandleSysupgrade(", handler_start)
           if handler_start < 0 or handler_end < 0:
               raise SystemExit("ERROR: Could not safely locate the MTD download handler boundaries.")
-          patched = source[:handler_start] + "\\n" + source[handler_end:]
+          patched = source[:handler_start] + "\n" + source[handler_end:]
 
           # Remove only the MTD selector/download panel in render().
           panel_start = patched.find("\n\t\tconst mtdblocks = [];")
