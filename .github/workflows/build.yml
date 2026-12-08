@@ -180,6 +180,7 @@ jobs:
 
           # Update Quick Setup description
           sudo python3 - <<'PY'
+          import re
           from pathlib import Path
 
           p = Path(
@@ -192,22 +193,19 @@ jobs:
 
           s = p.read_text(encoding="utf-8")
 
-          old = (
-              "يمكنك استخدام هذه الإضافة الخاصة بميكروتيك يمن "
-              "لبرمجة الراوتر خلال ثواني فقط"
+          pattern = (
+              r"يمكنك استخدام هذه الإضافة الخاصة ب.*?"
+              r"لبرمجة الراوتر خلال ثواني فقط"
           )
-
-          new = (
+          replacement = (
               "يمكنك استخدام هذه الإضافة الخاصة بـ AL-PROF OPENWRT "
               "لبرمجة الراوتر خلال ثواني فقط"
           )
-          if old not in s:
-              raise SystemExit(
-                  "ERROR: Original Quick Setup text not found"
-              )
 
-          p.write_text(s.replace(old, new), encoding="utf-8")
-          print("Quick Setup text patched.")
+          updated, count = re.subn(pattern, replacement, s, count=1)
+          if count != 1:
+              raise SystemExit("ERROR: Quick Setup description not found exactly once")
+
           PY
 
           # Rebuild SquashFS
