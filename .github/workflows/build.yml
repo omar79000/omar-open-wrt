@@ -84,96 +84,63 @@ jobs:
           if not removed_ssh:
               raise SystemExit("ERROR: No SSH server files found; refusing to claim SSH is disabled.")
 
-          # Revoke LuCI/RPC permissions for backup downloads and raw MTD reads.
+          # Revoke only export/read capabilities in the dedicated LuCI flash ACL.
+          # rpcd ACL file rules are path -> array of operations (e.g. [ "read" ]),
+          # not nested path dictionaries. Match the actual OpenWrt ACL schema.
           acl_files = list((root / "usr/share/rpcd/acl.d").glob("*.json"))
           if not acl_files:
               raise SystemExit("ERROR: rpcd ACL directory not found; cannot enforce export restrictions.")
 
+          flash_roles = []
           removed_backup = 0
           removed_download = 0
           removed_mtd = 0
-          found_flash_acl = False
-
-          def remove_mtd_rules(node):
-              global removed_mtd
-              if isinstance(node, dict):
-                  for key, value in list(node.items()):
-                      if key == "file" and isinstance(value, dict):
-                          for mode, paths in list(value.items()):
-                              if isinstance(paths, dict):
-                                  for path in list(paths):
-                                      if path.startswith("/dev/mtd"):
-                                          del paths[path]
-                                          removed_mtd += 1
-                      remove_mtd_rules(value)
-              elif isinstance(node, list):
-                  for item in node:
-                      remove_mtd_rules(item)
-
-          def has_mtd_rule(node):
-              if isinstance(node, dict):
-                  for key, value in node.items():
-                      if key == "file" and isinstance(value, dict):
-                          for paths in value.values():
-                              if isinstance(paths, dict) and any(path.startswith("/dev/mtd") for path in paths):
-                                  return True
-                      if has_mtd_rule(value):
-                          return True
-              elif isinstance(node, list):
-                  return any(has_mtd_rule(item) for item in node)
-              return False
+          removed_backup_list = 0
 
           for acl_path in acl_files:
               data = json.loads(acl_path.read_text(encoding="utf-8"))
-              for role in data.values():
-                  if not isinstance(role, dict) or not has_mtd_rule(role):
-                      continue
+              role = data.get("luci-mod-system-flash")
+              if not isinstance(role, dict):
+                  continue
 
-                  found_flash_acl = True
-                  for mode in ("read", "write"):
-                      cgi = role.get(mode, {}).get("cgi-io", [])
-                      if isinstance(cgi, list):
-                          kept = []
-                          for action in cgi:
-                              if action == "backup":
-                                  removed_backup += 1
-                              elif action == "download":
-                                  removed_download += 1
-                              else:
-                                  kept.append(action)
-                          role[mode]["cgi-io"] = kept
+              flash_roles.append((acl_path, data, role))
 
-                  remove_mtd_rules(role)
+              for mode in ("read", "write"):
+                  cgi = role.get(mode, {}).get("cgi-io", [])
+                  if isinstance(cgi, list):
+                      kept = []
+                      for action in cgi:
+                          if action == "backup":
+                              removed_backup += 1
+                          elif action == "download":
+                              removed_download += 1
+                          else:
+                              kept.append(action)
+                      role[mode]["cgi-io"] = kept
 
-              acl_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+              read_files = role.get("read", {}).get("file", {})
+              if isinstance(read_files, dict):
+                  for path in list(read_files):
+                      if path.startswith("/dev/mtdblock") or path in ("/proc/mtd", "/proc/partitions"):
+                          del read_files[path]
+                          removed_mtd += 1
 
-          if not found_flash_acl:
-              print("DIAGNOSTIC: ACL files inspected:")
-              for acl_path in acl_files:
-                  data = json.loads(acl_path.read_text(encoding="utf-8"))
-                  print("ACL:", acl_path.relative_to(root))
-                  for role_name, role in data.items():
-                      if not isinstance(role, dict):
-                          continue
-                      file_paths = []
-                      def collect_file_paths(node):
-                          if isinstance(node, dict):
-                              for key, value in node.items():
-                                  if key == "file" and isinstance(value, dict):
-                                      for mode, paths in value.items():
-                                          if isinstance(paths, dict):
-                                              file_paths.extend(str(p) for p in paths)
-                                  collect_file_paths(value)
-                          elif isinstance(node, list):
-                              for item in node:
-                                  collect_file_paths(item)
-                      collect_file_paths(role)
-                      print("  ROLE:", role_name, "KEYS:", sorted(role.keys()), "FILE_RULES:", file_paths[:80])
-              raise SystemExit("ERROR: No explicit /dev/mtd* ACL rule found. Diagnostic ACL structure printed above; no firmware produced.")
+              # Backup archive enumeration is only needed for creating a downloadable backup.
+              read_file_exec = role.get("read", {}).get("file", {})
+              if isinstance(read_file_exec, dict) and "/sbin/sysupgrade --list-backup" in read_file_exec:
+                  del read_file_exec["/sbin/sysupgrade --list-backup"]
+                  removed_backup_list += 1
+
+              acl_path.write_text(json.dumps(data, indent=2) + "\\n", encoding="utf-8")
+
+          if len(flash_roles) != 1:
+              raise SystemExit(f"ERROR: Expected exactly one luci-mod-system-flash ACL role; found {len(flash_roles)}.")
           if removed_backup == 0:
-              raise SystemExit("ERROR: No backup-download permission was found in the flash ACL.")
+              raise SystemExit("ERROR: No cgi-io backup permission was removed.")
+          if removed_download == 0:
+              raise SystemExit("ERROR: No cgi-io download permission was removed from the flash role.")
           if removed_mtd == 0:
-              raise SystemExit("ERROR: No raw MTD read ACL was removed; flash-partition restriction not verified.")
+              raise SystemExit("ERROR: No MTD read/list ACL entries were removed; flash export restriction not verified.")
 
           # Remove only the backup-download and MTD-dump panels from the LuCI flash page.
           flash_candidates = [
@@ -211,6 +178,7 @@ jobs:
           print("Backup download ACL entries removed:", removed_backup)
           print("Generic download ACL entries removed:", removed_download)
           print("Raw MTD read ACL entries removed:", removed_mtd)
+          print("Backup archive-list execution ACL entries removed:", removed_backup_list)
           print("LuCI backup-download and MTD-dump panels removed; firmware flashing and restore upload retained.")
           PY
 
