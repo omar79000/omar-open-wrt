@@ -104,14 +104,14 @@ jobs:
           flash_js, source = candidates[0]
 
           # Remove only the MTD download handler.
-          handler_pattern = r"\\n\\thandleBlock\\([\\s\\S]*?\\n\\t\\},\\n\\n(?=\\thandleSysupgrade\\()"
-          patched, handler_count = re.subn(handler_pattern, "\\n\\t", source, count=1)
+          handler_pattern = r"\n\thandleBlock\([\s\S]*?\n\t\},\n\n(?=\thandleSysupgrade\()"
+          patched, handler_count = re.subn(handler_pattern, "\n\t", source, count=1)
           if handler_count != 1:
               raise SystemExit("ERROR: Could not safely isolate the MTD download handler.")
 
           # Remove only the MTD selector/download panel in render().
-          panel_start = patched.find("\\n\\t\\tconst mtdblocks = [];")
-          firmware_start = patched.find("\\n\\t\\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Flash new firmware image')", panel_start)
+          panel_start = patched.find("\n\t\tconst mtdblocks = [];")
+          firmware_start = patched.find("\n\t\to = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions', _('Flash new firmware image')", panel_start)
           if panel_start < 0 or firmware_start < 0:
               raise SystemExit("ERROR: Could not safely isolate the MTD download panel.")
 
